@@ -141,6 +141,39 @@ class SecurityInterceptorTest {
         }
 
         @Test
+        void organismesAvecEspaces_sontNettoyesAvantActivationDesFiltres() throws Exception {
+            stubHibernateFilters();
+            request.addHeader(HEADER_ORGANISMES, " 117 , 750,  967 ");
+
+            interceptor.doFilter(request, response, chain);
+
+            verify(organismeFilter).setParameterList("organisme", List.of("117", "750", "967"));
+            verify(organismeRessourceFilter).setParameterList("organismesAndGeneric", List.of("117", "750", "967", "999"));
+        }
+
+        @Test
+        void headerNeContenantQueDesEspaces_activeQuandMemeLesFiltres() throws Exception {
+            // Non-régression sécurité : un header "blanc" ne doit pas désactiver le cloisonnement par organisme
+            stubHibernateFilters();
+            request.addHeader(HEADER_ORGANISMES, "   ");
+
+            interceptor.doFilter(request, response, chain);
+
+            verify(organismeFilter).setParameterList("organisme", List.of(""));
+            verify(organismeRessourceFilter).setParameterList("organismesAndGeneric", List.of("", "999"));
+        }
+
+        @Test
+        void headerVirguleSeule_activeLesFiltresAvecUneListeNonVide() throws Exception {
+            stubHibernateFilters();
+            request.addHeader(HEADER_ORGANISMES, ",");
+
+            interceptor.doFilter(request, response, chain);
+
+            verify(organismeFilter).setParameterList("organisme", List.of("", ""));
+        }
+
+        @Test
         void filtresActivesAvantLAppelDeLaChaine() throws Exception {
             stubHibernateFilters();
             request.addHeader(HEADER_ORGANISMES, "117");
@@ -218,6 +251,43 @@ class SecurityInterceptorTest {
             interceptor.doFilter(request, response, chain);
 
             verifyNoInteractions(entityManager);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Découpage du header user.organismes
+    // ------------------------------------------------------------------------------------------------------------
+
+    @Nested
+    class ParseOrganismes {
+
+        @Test
+        void organismeUnique() {
+            assertEquals(List.of("117"), SecurityInterceptor.parseOrganismes("117"));
+        }
+
+        @Test
+        void plusieursOrganismesSansEspace() {
+            assertEquals(List.of("117", "750"), SecurityInterceptor.parseOrganismes("117,750"));
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"117, 750", "117 ,750", " 117,750 ", "117 , 750", "\t117,\t750"})
+        void espacesAutourDesOrganismes_sontSupprimes(String header) {
+            assertEquals(List.of("117", "750"), SecurityInterceptor.parseOrganismes(header));
+        }
+
+        @Test
+        void espacesInternes_sontConserves() {
+            // Seuls les espaces en début et en fin de chaque organisme sont retirés
+            assertEquals(List.of("1 7"), SecurityInterceptor.parseOrganismes(" 1 7 "));
+        }
+
+        @Test
+        void elementsVides_sontConservesPourResterRestrictif() {
+            assertEquals(List.of("117", "", "750"), SecurityInterceptor.parseOrganismes("117,,750"));
+            assertEquals(List.of("117", ""), SecurityInterceptor.parseOrganismes("117,"));
+            assertEquals(List.of(""), SecurityInterceptor.parseOrganismes(" "));
         }
     }
 

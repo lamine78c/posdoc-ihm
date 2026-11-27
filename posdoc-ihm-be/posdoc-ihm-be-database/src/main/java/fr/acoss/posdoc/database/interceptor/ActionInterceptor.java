@@ -28,7 +28,7 @@ import java.lang.reflect.Field;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -40,7 +40,8 @@ public class ActionInterceptor extends EmptyInterceptor {
 
     private static final String ENTITY = "Entity";
     public static final String AND = " AND ";
-    private static final String DELIMITER = ", ";
+    /** Même séparateur que SubstringSorterService et QueryAspect, pour un format d'historique homogène. */
+    private static final String DELIMITER = ",";
     private static final int BEGIN_INDEX = 0;
     private static final int MAX_INDEX = 6;
     private transient HistoryRepository historyRepository;
@@ -123,7 +124,7 @@ public class ActionInterceptor extends EmptyInterceptor {
     }
 
     private static String getDatas(final Map<String, FieldTable> fields) {
-        return fields.keySet().stream().map(key -> fields.get(key).getColumnName() + StringUtils.EQUAL + fields.get(key).getValue()).collect(Collectors.joining(DELIMITER));
+        return fields.values().stream().map(field -> field.getColumnName() + StringUtils.EQUAL + field.getValue()).collect(Collectors.joining(DELIMITER));
     }
 
     private static String getEntreeDelta(final Object[] previousState, final String[] propertyNames, final Map<String, FieldTable> fields) {
@@ -160,8 +161,12 @@ public class ActionInterceptor extends EmptyInterceptor {
         return ((previousStat != null) ? previousStat.toString() : null);
     }
 
+    /**
+     * Construit la liste des colonnes de l'entité dans l'ordre de déclaration des champs
+     * (LinkedHashMap : ordre déterministe des colonnes dans l'historique).
+     */
     private static Map<String, FieldTable> buildTableField(final Object entity) {
-        Map<String, FieldTable> result = new HashMap<>();
+        Map<String, FieldTable> result = new LinkedHashMap<>();
         for (Field field : entity.getClass().getDeclaredFields()) {
             // Garder la réflection volontairement pour l'accessiblité
             field.setAccessible(true);//NOSONAR

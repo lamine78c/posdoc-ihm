@@ -22,7 +22,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import javax.persistence.Column;
 import javax.persistence.Id;
 import java.time.LocalDateTime;
-import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -31,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -127,12 +125,7 @@ class ActionInterceptorTest {
         return captor.getValue();
     }
 
-    /** Découpe une chaîne "col=val, col=val,col=val" en éléments nettoyés, l'ordre étant conservé. */
-    private static List<String> splitValues(String values) {
-        return Arrays.stream(values.split(","))
-                .map(String::trim)
-                .collect(Collectors.toList());
-    }
+    private static final String COMMANDE_KEY_COLUMNS = "c05_codenv=A,c05_codorg=org,c05_codapp=app,c05_codcom=code";
 
     // ------------------------------------------------------------------------------------------------------------
     // Entités ignorées
@@ -274,8 +267,26 @@ class ActionInterceptorTest {
             assertNull(history.getCondition());
             // Les colonnes de l'@EmbeddedId sont aplaties et triées (codenv, codorg, codapp, codcom),
             // les autres colonnes viennent ensuite.
-            assertEquals(List.of("c05_codenv=A", "c05_codorg=org", "c05_codapp=app", "c05_codcom=code", "s05_libcom=libelle"),
-                    splitValues(history.getSortie()));
+            assertEquals(COMMANDE_KEY_COLUMNS + ",s05_libcom=libelle", history.getSortie());
+        }
+
+        @Test
+        void onSave_formatDeterministe_identiqueSurPlusieursAppels() {
+            for (int i = 0; i < 20; i++) {
+                interceptor.onSave(commande("libelle"), null, null, null, NO_TYPES);
+            }
+
+            ArgumentCaptor<HistoryEntity> captor = ArgumentCaptor.forClass(HistoryEntity.class);
+            verify(historyRepository, times(20)).save(captor.capture());
+            assertEquals(1, captor.getAllValues().stream().map(HistoryEntity::getSortie).distinct().count());
+        }
+
+        @Test
+        void onSave_separateurHomogene_sansEspaceApresLaVirgule() {
+            interceptor.onSave(commande("libelle"), null, null, null, NO_TYPES);
+
+            String sortie = captureSavedHistory().getSortie();
+            assertFalse(sortie.contains(", "), "séparateur attendu : ',' (comme QueryAspect / SubstringSorterService)");
         }
 
         @Test
@@ -295,17 +306,22 @@ class ActionInterceptorTest {
             interceptor.onSave(new SimpleIdEntity(7, "lib", "com", "ignore"), 7, null, null, NO_TYPES);
 
             HistoryEntity history = captureSavedHistory();
-            List<String> values = splitValues(history.getSortie());
-            assertEquals(3, values.size());
-            assertTrue(values.containsAll(List.of("c99_ident=7", "s99_libell=lib", "s99_commen=com")));
-            assertFalse(history.getSortie().contains("ignore"));
+            // Colonnes hors clés de tri : ordre de déclaration des champs dans l'entité
+            assertEquals("c99_ident=7,s99_libell=lib,s99_commen=com", history.getSortie());
+        }
+
+        @Test
+        void onSave_valeurContenantUneVirgule_estConserveeIntacte() {
+            interceptor.onSave(commande("A, B,C"), null, null, null, NO_TYPES);
+
+            assertEquals(COMMANDE_KEY_COLUMNS + ",s05_libcom=A, B,C", captureSavedHistory().getSortie());
         }
 
         @Test
         void onSave_valeurNulle_estHistoriseeAvecLaChaineNull() {
             interceptor.onSave(commande(null), null, null, null, NO_TYPES);
 
-            assertTrue(splitValues(captureSavedHistory().getSortie()).contains("s05_libcom=null"));
+            assertEquals(COMMANDE_KEY_COLUMNS + ",s05_libcom=null", captureSavedHistory().getSortie());
         }
     }
 
@@ -369,8 +385,8 @@ class ActionInterceptorTest {
             interceptor.onFlushDirty(entity, 7, new Object[3], previousState, properties, NO_TYPES);
 
             HistoryEntity history = captureSavedHistory();
-            assertEquals(List.of("s99_libell=lib1", "s99_commen=com1"), splitValues(history.getEntree()));
-            assertEquals(List.of("s99_libell=lib2", "s99_commen=com2"), splitValues(history.getSortie()));
+            assertEquals("s99_libell=lib1,s99_commen=com1", history.getEntree());
+            assertEquals("s99_libell=lib2,s99_commen=com2", history.getSortie());
         }
 
         @Test
@@ -460,8 +476,7 @@ class ActionInterceptorTest {
 
             HistoryEntity history = captureSavedHistory();
             assertEquals(MyslogAction.DELETE, history.getActionUtilisateur());
-            assertEquals(List.of("c05_codenv=A", "c05_codorg=org", "c05_codapp=app", "c05_codcom=code", "s05_libcom=libelle"),
-                    splitValues(history.getEntree()));
+            assertEquals(COMMANDE_KEY_COLUMNS + ",s05_libcom=libelle", history.getEntree());
             assertNull(history.getSortie());
             assertEquals("c05_codenv=A and c05_codorg=org and c05_codapp=app and c05_codcom=code",
                     history.getCondition());
@@ -473,9 +488,7 @@ class ActionInterceptorTest {
 
             HistoryEntity history = captureSavedHistory();
             assertEquals("c99_ident=7", history.getCondition());
-            List<String> values = splitValues(history.getEntree());
-            assertEquals(3, values.size());
-            assertTrue(values.containsAll(List.of("c99_ident=7", "s99_libell=lib", "s99_commen=com")));
+            assertEquals("c99_ident=7,s99_libell=lib,s99_commen=com", history.getEntree());
         }
 
         @Test

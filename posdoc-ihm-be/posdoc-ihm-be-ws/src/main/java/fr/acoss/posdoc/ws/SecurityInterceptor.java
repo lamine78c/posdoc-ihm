@@ -15,7 +15,10 @@ import javax.servlet.*;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 @Component
 public class SecurityInterceptor implements Filter {
@@ -36,9 +39,10 @@ public class SecurityInterceptor implements Filter {
             if (request.getDispatcherType() == DispatcherType.REQUEST && !request.getMethod().equalsIgnoreCase("OPTIONS")) {
                 String userOrganismesHeader = request.getHeader("user.organismes");
                 if (userOrganismesHeader != null && !userOrganismesHeader.isEmpty()) {
+                    List<String> organismes = parseOrganismes(userOrganismesHeader);
                     Session session = entityManager.unwrap(Session.class);
-                    enableOrgnanismeFilter(userOrganismesHeader, session);
-                    enableOrganismeRessourceFilter(userOrganismesHeader, session);
+                    enableOrgnanismeFilter(organismes, session);
+                    enableOrganismeRessourceFilter(organismes, session);
                 }
             }
             addContext(request);
@@ -60,15 +64,26 @@ public class SecurityInterceptor implements Filter {
 
     }
 
-    private static void enableOrganismeRessourceFilter(final String userOrganismesHeader, final Session session) {
-        String userOrganismes = userOrganismesHeader + "," + Constantes.GENERIC_ORGANISME;
-        List<String> organismesAndGeneric = List.of(userOrganismes.split(","));
+    /**
+     * Découpe le header "user.organismes" ("117, 750") en liste d'organismes sans espaces superflus.
+     * Les éléments vides ne sont volontairement pas supprimés : un header ne contenant que des espaces
+     * active quand même les filtres (aucun organisme ne correspond) au lieu de désactiver le cloisonnement
+     * (split avec limite -1 : un header "," donne ["", ""] et non une liste vide, qui produirait un "in ()" invalide).
+     */
+    static List<String> parseOrganismes(final String userOrganismesHeader) {
+        return Arrays.stream(userOrganismesHeader.split(",", -1))
+                .map(String::trim)
+                .collect(Collectors.toList());
+    }
+
+    private static void enableOrganismeRessourceFilter(final List<String> organismes, final Session session) {
+        List<String> organismesAndGeneric = new ArrayList<>(organismes);
+        organismesAndGeneric.add(Constantes.GENERIC_ORGANISME);
         org.hibernate.Filter filter = session.enableFilter("organismeRessourceFilter");
         filter.setParameterList("organismesAndGeneric", organismesAndGeneric);
     }
 
-    private static void enableOrgnanismeFilter(final String userOrganismesHeader, final Session session) {
-        List<String> organismes = List.of(userOrganismesHeader.split(","));
+    private static void enableOrgnanismeFilter(final List<String> organismes, final Session session) {
         org.hibernate.Filter filter = session.enableFilter("organismeFilter");
         filter.setParameterList("organisme", organismes);
     }

@@ -44,7 +44,7 @@ class TestActionInterceptor {
         List<HistoryEntity> histories = historyRepository.findAll();
         assertEquals(size + 1, histories.size());
         HistoryEntity historySave = histories.get(size);
-        assertEquals("c05_codenv=A, c05_codorg=org,c05_codapp=app, c05_codcom=code, s05_libcom=libelle", historySave.getSortie());
+        assertEquals("c05_codenv=A,c05_codorg=org,c05_codapp=app,c05_codcom=code,s05_libcom=libelle", historySave.getSortie());
         assertNull(historySave.getEntree());
         commandeEntity.setLibelle("libelle1");
         commandeRepository.saveAndFlush(commandeEntity);
@@ -60,7 +60,7 @@ class TestActionInterceptor {
         assertEquals(size + 3, histories.size());
 
         HistoryEntity historyDelete = histories.get(size + 2);
-        assertEquals("c05_codenv=A, c05_codorg=org,c05_codapp=app, c05_codcom=code, s05_libcom=libelle1", historyDelete.getEntree());
+        assertEquals("c05_codenv=A,c05_codorg=org,c05_codapp=app,c05_codcom=code,s05_libcom=libelle1", historyDelete.getEntree());
         assertNull(historyDelete.getSortie());
     }
 
