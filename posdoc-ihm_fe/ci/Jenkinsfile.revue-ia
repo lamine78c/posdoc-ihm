@@ -2,8 +2,12 @@
 // Job dédié à la revue de code IA des merge requests de posdoc-ihm-fe.
 // Déclenché par le webhook GitLab (événements de merge request et commentaires "/revue-ia").
 // Ne compile rien, ne déploie rien : il appelle seulement l'API GitLab et l'IA Factory.
-// Le script et les règles sont lus depuis la branche configurée dans le job (develop),
-// jamais depuis la branche de la MR.
+// Le script, les règles et le certificat sont TOUJOURS extraits de origin/develop (voir REF_BRANCH),
+// jamais du commit extrait dans le workspace : sur un événement de MR, le plugin GitLab impose
+// le commit de la MR au checkout, quelle que soit la branche configurée dans le job. Sans cette
+// extraction, une MR pourrait modifier ci/ai_review.py et lire les tokens du job.
+// Le Jenkinsfile lui-même doit aussi venir de develop : vérifier dans le log du build la ligne
+// « Obtained ci/Jenkinsfile.revue-ia from … » (case « Lightweight checkout » cochée dans le job).
 
 // ---------------------------------------------------------------------------
 // Paramètres à ajuster avec l'équipe DevOps
@@ -20,6 +24,10 @@ def CA_CREDENTIALS_ID = ''
 // et le flux direct vers l'IA Factory est fermé. true = l'IA Factory passe par le proxy de l'agent,
 // GitLab reste en connexion directe. Mettre false si le flux direct est ouvert un jour.
 def IA_VIA_PROXY = false
+// Branche de référence de l'outil de revue (script, règles, certificat)
+def REF_BRANCH = 'develop'
+// Dossier du workspace où l'outil de référence est extrait
+def TOOL_DIR = '.revue-ia'
 // ---------------------------------------------------------------------------
 
 pipeline {
@@ -40,6 +48,15 @@ pipeline {
           def force = (env.gitlabActionType == 'NOTE') ? '1' : '0'
           currentBuild.description = "MR !${env.gitlabMergeRequestIid} (${env.gitlabActionType})"
 
+          // Outil de référence extrait de origin/develop (échec franc si la branche est introuvable :
+          // on ne lance jamais le script du commit de la MR)
+          def refSha = sh(returnStdout: true,
+                          script: "git rev-parse --verify 'refs/remotes/origin/${REF_BRANCH}^{commit}'").trim()
+          def headSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
+          echo "Outil de revue : origin/${REF_BRANCH} (${refSha}) ; commit extrait dans le workspace : ${headSha}"
+          sh "rm -rf '${TOOL_DIR}' && mkdir '${TOOL_DIR}' && git archive '${refSha}' ci | tar -x -C '${TOOL_DIR}'"
+          def caPath = "${TOOL_DIR}/${CA_FILE}"
+
           def creds = [
             string(credentialsId: 'GITLAB_AI_REVIEW_TOKEN', variable: 'GITLAB_TOKEN'),
             string(credentialsId: 'IAFACTORY_TOKEN', variable: 'QWEN_TOKEN')
@@ -52,7 +69,7 @@ pipeline {
             "GITLAB_PROJECT=adelaide-be/posdoc-ihm/posdoc-ihm-fe",
             "MR_IID=${env.gitlabMergeRequestIid}",
             "QWEN_API_BASE=https://api.iafactory.urssaf.recouv/productionstack/v1",
-            "REVIEW_RULES=ci/REVIEW_RULES.md",
+            "REVIEW_RULES=${TOOL_DIR}/ci/REVIEW_RULES.md",
             "REPORT_FILE=ai-review-report.json",
             "FORCE=${force}"
           ]
@@ -62,15 +79,15 @@ pipeline {
             envVars << "NO_PROXY=${direct}"
             envVars << "no_proxy=${direct}"
           }
-          if (!CA_CREDENTIALS_ID && CA_FILE && fileExists(CA_FILE)) {
-            echo "Certificat de l'AC interne : ${CA_FILE}"
-            envVars << "CA_BUNDLE=${CA_FILE}"
+          if (!CA_CREDENTIALS_ID && CA_FILE && fileExists(caPath)) {
+            echo "Certificat de l'AC interne : ${caPath}"
+            envVars << "CA_BUNDLE=${caPath}"
           }
 
           docker.image(PYTHON_IMAGE).inside {
             withCredentials(creds) {
               withEnv(envVars) {
-                sh 'python3 ci/ai_review.py'
+                sh "python3 '${TOOL_DIR}/ci/ai_review.py'"
               }
             }
           }

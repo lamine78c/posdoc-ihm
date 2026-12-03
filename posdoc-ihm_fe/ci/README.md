@@ -21,7 +21,7 @@ le relecteur humain reste seul juge, et la revue ne bloque jamais le merge.
 ## Fonctionnement
 
 1. GitLab notifie Jenkins (webhook) à l'ouverture d'une MR, à chaque nouveau commit, ou sur un commentaire `/revue-ia`.
-2. Le job `posdoc-ihm-fe-revue-ia` lance `ai_review.py` (script et règles lus depuis `develop`).
+2. Le job `posdoc-ihm-fe-revue-ia` lance `ai_review.py`. Le script, les règles et le certificat sont **toujours extraits de `origin/develop`** (dans `.revue-ia/`), jamais du commit de la MR : le plugin GitLab impose ce commit au checkout, et une MR pourrait sinon modifier le script pour lire les tokens du job. Le log du build affiche les deux commits (« Outil de revue : origin/develop (…) ; commit extrait … »).
 3. Le script récupère le diff de la MR et le code autour via l'API GitLab, le découpe en lots, les fait analyser par l'IA Factory, consolide le résultat et poste un commentaire unique sur la MR.
 
 Le script ne fait rien dans ces cas : MR en draft, MR fermée ou fusionnée, label `no-ai-review`,
@@ -104,3 +104,6 @@ La liste complète est en tête de `ai_review.py`.
 | Stage « Revue IA » toujours ignoré | Le build ne vient pas d'un événement de MR | Vérifier le webhook GitLab (Merge request events) et le déclencheur du job |
 | Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
 | « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
+| `fatal: Needed a single revision` sur `origin/develop` | La branche de référence n'est pas récupérée par le checkout du job | Dans la configuration Git du job : remote nommé `origin` et refspec qui inclut `develop` (par défaut `+refs/heads/*:refs/remotes/origin/*`) |
+| Le log « Obtained ci/Jenkinsfile.revue-ia from … » ne montre pas le commit de `develop` | Le Jenkinsfile est lu depuis le commit de la MR | Cocher « Lightweight checkout » dans le job, et vérifier que la branche est `*/develop` |
+| Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre `ci/` à jour sur `develop` |

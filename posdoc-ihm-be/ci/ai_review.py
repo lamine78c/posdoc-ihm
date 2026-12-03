@@ -560,17 +560,35 @@ def fetch_mr(gitlab, token, project, iid):
 
 
 MARKER = "<!-- ai-review"
+TITLE = "## 🤖 Revue IA"
 
 
-def find_review_note(mr_api, headers):
-    """Cherche le commentaire de revue IA déjà posté sur la MR (repéré par un marqueur invisible)."""
+def token_user_id(mr_api, headers):
+    """Identifiant GitLab du compte du token (le bot de revue), ou None si l'API ne répond pas."""
+    api = mr_api.split("/projects/")[0]
+    req = urllib.request.Request(f"{api}/user", headers=headers)
+    try:
+        with urllib.request.urlopen(req, context=CTX, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace")).get("id")
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ValueError):
+        return None
+
+
+def find_review_note(mr_api, headers, bot_id):
+    """Cherche le commentaire de revue IA déjà posté sur la MR (repéré par un marqueur invisible).
+    Seuls les commentaires du bot sont retenus : une réponse qui CITE la revue recopie aussi le
+    marqueur, et le bot n'a pas le droit de modifier le commentaire d'une autre personne."""
     page = 1
     while page:
         notes, hdrs = http("GET", f"{mr_api}/notes?per_page=100&page={page}&sort=desc&order_by=updated_at",
                            headers)
         for n in notes:
-            if MARKER in (n.get("body") or "") and not n.get("system"):
-                return n
+            body = n.get("body") or ""
+            if n.get("system") or MARKER not in body or not body.startswith(TITLE):
+                continue
+            if bot_id is not None and (n.get("author") or {}).get("id") != bot_id:
+                continue
+            return n
         nxt = hdrs.get("X-Next-Page")
         page = int(nxt) if nxt else 0
     return None
@@ -1030,7 +1048,13 @@ def main():
         return write_report(status="skipped_label")
 
     # Commentaire de revue déjà présent ? (mis à jour au lieu d'en créer un nouveau)
-    existing = None if dry_run else find_review_note(mr_api, gl_headers)
+    bot_id = None
+    if not dry_run:
+        bot_id = token_user_id(mr_api, gl_headers)
+        if bot_id is None:
+            log("ATTENTION : compte du token GitLab non identifié (API /user) : "
+                "le commentaire de revue est repéré par son seul contenu.")
+    existing = None if dry_run else find_review_note(mr_api, gl_headers, bot_id)
     if existing and f"sha={head_sha} " in existing["body"] and os.environ.get("FORCE") != "1":
         log(f"Le commit {head_sha[:8]} a déjà été revu : rien à faire (FORCE=1 pour relancer).")
         return write_report(status="already_reviewed")
@@ -1073,9 +1097,18 @@ def main():
             log(f"Un nouveau commit ({str(current_sha)[:8]}) a été poussé pendant l'analyse : "
                 "revue obsolète, non publiée.")
             return False
-        if existing:
-            http("PUT", f"{mr_api}/notes/{existing['id']}", gl_headers, {"body": body})
-            log(f"Commentaire de revue existant mis à jour (note {existing['id']}).")
+        # Relu juste avant de publier : un autre build (ex. ouverture de la MR + push simultanés)
+        # a pu poster entre-temps. On met alors à jour SON commentaire au lieu d'en créer un second.
+        note = find_review_note(mr_api, gl_headers, bot_id)
+        if (note and (not existing or note["id"] != existing["id"])
+                and f"sha={head_sha} " in note["body"] and os.environ.get("FORCE") != "1"):
+            log(f"Un autre build a déjà publié la revue du commit {head_sha[:8]} "
+                f"(note {note['id']}) : rien à publier.")
+            REPORT["not_published_reason"] = "duplicate"
+            return False
+        if note:
+            http("PUT", f"{mr_api}/notes/{note['id']}", gl_headers, {"body": body})
+            log(f"Commentaire de revue existant mis à jour (note {note['id']}).")
         else:
             http("POST", f"{mr_api}/notes", gl_headers, {"body": body})
             log("Commentaire posté sur la MR.")
@@ -1178,7 +1211,8 @@ def main():
         write_report(status="failed", **report)
         sys.exit("Aucun lot n'a pu être analysé : rien n'est posté sur la MR.")
     published = publish(body)
-    write_report(status="reviewed" if published else "stale", published=published, **report)
+    status = "reviewed" if published else REPORT.pop("not_published_reason", "stale")
+    write_report(status=status, published=published, **report)
 
 
 if __name__ == "__main__":
