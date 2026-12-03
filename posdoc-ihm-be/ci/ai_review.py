@@ -464,11 +464,21 @@ HINT_PATTERNS = [
      "propriété lue sur le résultat de .find() (peut être undefined)"),
     (re.compile(r"(?<!\?\.)\[\s*(?:0|ZERO)\s*\]\.[A-Za-z_]"), "propriété lue sur l'élément [0] (tableau possiblement vide)"),
     (re.compile(r"(?<!\?)\.data\.[A-Za-z_]\w*\.[A-Za-z_]"), "accès imbriqué à .data.x.y sans ?."),
-    (re.compile(r"\[innerHTML\]|bypassSecurityTrust"), "HTML injecté : vérifier l'assainissement (XSS)"),
+    (re.compile(r"bypassSecurityTrust"), "assainissement Angular contourné : vérifier DOMPurify en amont (XSS)"),
+    (re.compile(r"\.(?:innerHTML|outerHTML)\s*\+?=(?!=)|insertAdjacentHTML\("),
+     "HTML posé par le code, NON assaini par Angular : vérifier l'échappement ou DOMPurify (XSS)"),
+    (re.compile(r"""(['"`])[^'"`]*<(?:div|span|td|th|tr|a|b|i|p|li|ul|strong|em|img)\b[^'"`]*\1\s*\+"""
+                r"""|`[^`]*<(?:div|span|td|th|tr|a|b|i|p|li|ul|strong|em|img)\b[^`]*\$\{"""),
+     "chaîne HTML construite avec une valeur (renderer AG Grid ?) : NON assainie par Angular, vérifier l'échappement (XSS)"),
+    (re.compile(r"\[innerHTML\]", re.I), "[innerHTML] : assaini par Angular (pas de script), vérifier que du HTML est voulu"),
+    (re.compile(r"getRenderedNodes\(\)"),
+     "getRenderedNodes() ne renvoie que les lignes affichées : faux pour reconstruire rowData ou compter"),
     (re.compile(r"localStorage\.setItem|sessionStorage\.setItem"), "stockage navigateur : vérifier l'absence de donnée sensible"),
     (re.compile(r"console\.(log|debug|info)\("), "console.log : vérifier l'absence de donnée sensible"),
     (re.compile(r"\.subscribe\([^)]*\{[^}]*\.subscribe\("), "subscribe imbriqué"),
     (re.compile(r"new Date\(\s*['\"]\d{4}-\d{2}-\d{2}['\"]\s*\)"), "new Date('YYYY-MM-DD') interprété en UTC"),
+    (re.compile(r"(?<![\w.])(?:xdescribe|fdescribe|xit|fit)\("),
+     "test désactivé (x…) ou focalisé (f… : tous les autres tests sont ignorés)"),
 ]
 
 # Motifs propres au Java (lignes ajoutées des fichiers .java). Génériques et peu bruyants : un motif

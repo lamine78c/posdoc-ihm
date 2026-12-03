@@ -1,0 +1,150 @@
+--- /dev/null
++++ b/src/app/demo/relances/relances.component.ts
+@@ -0,0 +1,98 @@
++import { Component, Input, OnInit, inject } from '@angular/core';
++import { FormBuilder } from '@angular/forms';
++import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
++import { Apollo, gql } from 'apollo-angular';
++import { GridApi, GridReadyEvent, ModelUpdatedEvent, RowNode } from 'ag-grid-community';
++import { BehaviorSubject, Subscription } from 'rxjs';
++import DOMPurify from 'dompurify';
++import { AutoUnsubscribe } from '@app/shared/decorators/auto-unsubscribe.decorator';
++import { NoteService } from '@app/fullstack-components/notes/services/notes.service';
++import { ToastCategoryEnum } from '@app/shared/enums/toast-category.enum';
++import { FilterSharedDataService } from '@app/shared/services/filter-shared-data.service';
++import { TableAsynchronousError } from '@app/fullstack-components/tableau/models/tableau.models';
++import { Relance } from './relance.model';
++import { RelancesTableauService } from './relances-tableau.service';
++
++const DELETE_RELANCES = gql`
++  mutation deleteRelances($codes: [String!]!) {
++    deleteRelances(codes: $codes) {
++      ok
++      erreur
++    }
++  }
++`;
++
++@AutoUnsubscribe
++@Component({
++  selector: 'app-relances',
++  templateUrl: './relances.component.html',
++})
++export class RelancesComponent implements OnInit {
++  @Input() erreurs$: BehaviorSubject<Map<number, TableAsynchronousError[]>>;
++
++  private readonly fb = inject(FormBuilder);
++  private readonly apollo = inject(Apollo);
++  private readonly sanitizer = inject(DomSanitizer);
++  private readonly noteService = inject(NoteService);
++  private readonly filterSharedDataService = inject(FilterSharedDataService);
++  private readonly tableauService = inject(RelancesTableauService);
++
++  gridApi: GridApi;
++  totalGroupes = 0;
++  aideHtml: SafeHtml;
++  subscriptions: Subscription[] = [];
++  form = this.fb.group({ statut: [null], libelle: [''] });
++
++  ngOnInit(): void {
++    this.subscriptions.push(this.form.valueChanges.subscribe(() => this.charger()));
++    this.filterSharedDataService.getData().subscribe(estDesactive => {
++      if (estDesactive) {
++        this.form.disable({ emitEvent: false });
++      }
++    });
++  }
++
++  onGridReady(event: GridReadyEvent): void {
++    this.gridApi = event.api;
++    this.charger();
++  }
++
++  onModelUpdated(event: ModelUpdatedEvent): void {
++    this.totalGroupes = event.api.getRenderedNodes().filter((n: RowNode) => n.hasChildren()).length;
++  }
++
++  afficherAide(html: string): void {
++    this.aideHtml = this.sanitizer.bypassSecurityTrustHtml(DOMPurify.sanitize(html));
++  }
++
++  charger(): void {
++    this.tableauService.rechercher(this.form.getRawValue()).subscribe({
++      next: result => this.gridApi?.setGridOption('rowData', result.data?.relances ?? []),
++      error: error => this.erreur(error.graphQLErrors?.[0]?.message ?? 'Erreur lors du chargement des relances'),
++    });
++  }
++
++  supprimer(selection: Relance[]): void {
++    this.apollo
++      .mutate<{ deleteRelances: { ok: boolean; erreur: string } }>({
++        mutation: DELETE_RELANCES,
++        variables: { codes: selection.map(r => r.code) },
++        fetchPolicy: 'no-cache',
++      })
++      .subscribe({
++        next: () => {
++          this.gridApi.applyTransaction({ remove: selection });
++          this.noteService.show({
++            title: 'Relances supprimées',
++            classname: 'note-confirmation',
++            category: ToastCategoryEnum.SUCCESS,
++          });
++        },
++        error: error => this.erreur(error.graphQLErrors?.[0]?.message ?? 'Erreur lors de la suppression'),
++      });
++  }
++
++  private erreur(message: string): void {
++    this.noteService.show({ title: message, classname: 'note-erreur', category: ToastCategoryEnum.ERROR });
++  }
++}
+--- /dev/null
++++ b/src/app/demo/relances/relances-tableau.service.ts
+@@ -0,0 +1,46 @@
++import { Injectable, inject } from '@angular/core';
++import { Apollo, gql } from 'apollo-angular';
++import { ColDef, ICellRendererParams } from 'ag-grid-community';
++import { Relance } from './relance.model';
++
++const RELANCES = gql`
++  query relances($statut: String, $libelle: String) {
++    relances(statut: $statut, libelle: $libelle) {
++      code
++      libelle
++      commentaire
++      statut
++    }
++  }
++`;
++
++@Injectable({ providedIn: 'root' })
++export class RelancesTableauService {
++  private readonly apollo = inject(Apollo);
++
++  rechercher(filtre: { statut: string; libelle: string }) {
++    return this.apollo.query<{ relances: Relance[] }>({ query: RELANCES, variables: filtre, fetchPolicy: 'no-cache' });
++  }
++
++  colonnes(): ColDef<Relance>[] {
++    return [
++      { field: 'code', headerName: 'Code' },
++      {
++        field: 'libelle',
++        headerName: 'Libellé',
++        cellRenderer: (params: ICellRendererParams<Relance>) => {
++          const span = document.createElement('span');
++          span.className = 'libelle-relance';
++          span.textContent = params.value ?? '';
++          return span;
++        },
++      },
++      {
++        field: 'commentaire',
++        headerName: 'Commentaire',
++        cellRenderer: (params: ICellRendererParams<Relance>) => `<span class="commentaire">${params.value}</span>`,
++      },
++      { field: 'statut', headerName: 'Statut' },
++    ];
++  }
++}

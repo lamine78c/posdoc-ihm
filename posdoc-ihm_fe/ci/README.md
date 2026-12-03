@@ -16,7 +16,7 @@ le relecteur humain reste seul juge, et la revue ne bloque jamais le merge.
 | `Jenkinsfile.revue-ia` | Le pipeline du job Jenkins dédié |
 | `ca-interne.pem` | Certificat public de l'AC interne (connexions HTTPS depuis le conteneur Jenkins) |
 | `export-ca.ps1` | Régénère `ca-interne.pem` (en cas de renouvellement de l'AC) |
-| `calibration/` | Le test d'étalonnage (diff avec bugs cachés + réponses attendues) |
+| `calibration/` | Le test d'étalonnage (`calibration.diff` + `ATTENDU.md`) et le jeu de contrôle (`controle.diff` + `CONTROLE.md`), à ne jamais utiliser pour régler les règles |
 
 ## Fonctionnement
 
@@ -65,10 +65,14 @@ Avant de committer une modification de `ai_review.py` ou de `REVIEW_RULES.md` :
 
 ```powershell
 py ai_review.py --diff-file calibration\calibration.diff --out calib.md
+py ai_review.py --diff-file calibration\controle.diff --out calib-controle.md
 ```
 
 Comparer `calib.md` avec `calibration/ATTENDU.md` (7 vrais bugs, 6 pièges), sur 2 ou 3 exécutions.
 Objectif : au moins 5 bugs sur 7 trouvés, au plus 1 piège signalé.
+
+Comparer aussi `calib-controle.md` avec `calibration/CONTROLE.md` (5 vrais bugs, 5 pièges). Objectif : au moins 4 bugs sur 5,
+au plus 1 piège. Ce jeu ne sert qu'à vérifier que les règles se généralisent : ne jamais écrire de règle qui vise une de ses lignes.
 
 ## Réglages (variables d'environnement)
 

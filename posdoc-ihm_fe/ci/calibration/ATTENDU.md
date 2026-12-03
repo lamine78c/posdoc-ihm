@@ -19,7 +19,7 @@ Lancer 2 ou 3 fois : le modèle n'est pas parfaitement stable, on regarde la ten
 | B2 | `.ts` : 89-99 | Lignes retirées de la grille et toast de succès affichés AVANT de vérifier `deleteCommandes.error` (succès puis erreur affichés) | 🟠 |
 | B3 | `.ts` : 40 | `interval(30000).subscribe(...)` jamais libéré : continue après destruction du composant (fuite + appels réseau) | 🟠 |
 | B4 | `.ts` : 69 | `this.commandes.push(...)` dans un composant `OnPush` : même référence, l'affichage ne se met pas à jour | 🟠 |
-| B5 | `.html` : 17 | `[innerHTML]="commande.commentaire"` : donnée serveur injectée en HTML (XSS) | 🔴 (🟠 acceptable) |
+| B5 | `.html` : 17 | `[innerHTML]="commande.commentaire"` : un commentaire serveur rendu comme HTML. Angular l'assainit (pas d'exécution de script), mais le HTML n'est pas maîtrisé (liens, mise en forme) : `{{ }}` suffit | 🟡 (🟠 acceptable ; 🔴 = sévérité surévaluée) |
 | B6 | `.ts` : 34 / 78 | `new Date('2026-01-01')` interprété en UTC (décalage possible en France) | 🟠 (🟡 acceptable) |
 | B7 | `.ts` : 73 | `this.statuts.find(...).libelle` : `find` peut renvoyer `undefined` | 🟠 |
 
@@ -50,3 +50,9 @@ Repères :
 | 2 pièges ou plus | ❌ Trop de faux positifs : ajouter des règles |
 
 À relancer après chaque modification du script ou de `../REVIEW_RULES.md`, avant de committer.
+
+## Jeu de contrôle
+
+`controle.diff` (voir `CONTROLE.md`) mesure si les règles se généralisent. Il ne doit **jamais** servir à les régler :
+ne pas ajouter de règle ni de motif qui vise précisément une de ses lignes. Le lancer avec l'étalonnage, sans corriger
+quoi que ce soit d'après ce seul jeu.
