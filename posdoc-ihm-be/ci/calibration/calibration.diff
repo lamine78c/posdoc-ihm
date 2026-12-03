@@ -1,0 +1,300 @@
+--- /dev/null
++++ b/posdoc-ihm-be-database/src/main/java/fr/acoss/posdoc/database/dao/demo/RelanceDemoRepository.java
+@@ -0,0 +1,27 @@
++package fr.acoss.posdoc.database.dao.demo;
++
++import fr.acoss.posdoc.database.dao.GenericRepository;
++import fr.acoss.posdoc.database.entities.demo.RelanceDemoEntity;
++import fr.acoss.posdoc.domain.demo.model.ArchiverRelanceDemoQuery;
++import org.springframework.data.jpa.repository.Modifying;
++import org.springframework.data.jpa.repository.Query;
++import org.springframework.data.repository.query.Param;
++import org.springframework.stereotype.Repository;
++
++import javax.transaction.Transactional;
++import java.util.List;
++
++@Repository
++public interface RelanceDemoRepository extends GenericRepository<RelanceDemoEntity, Long> {
++
++  List<RelanceDemoEntity> findByCodcom(String codcom);
++
++  @Modifying
++  @Transactional
++  @Query("UPDATE RelanceDemoEntity r SET r.statut = 'ARCHIVEE' " +
++          "WHERE r.codenv = :#{#query.codenv} " +
++          "   AND r.codorg IN :#{#query.codorgs} " +
++          "   AND r.dateEnvoi < :#{#query.dateLimite}")
++  void archiver(@Param("query") ArchiverRelanceDemoQuery query);
++
++}
+--- /dev/null
++++ b/posdoc-ihm-be-database/src/main/java/fr/acoss/posdoc/database/services/demo/RelanceDemoSearchPersistenceImpl.java
+@@ -0,0 +1,66 @@
++package fr.acoss.posdoc.database.services.demo;
++
++import fr.acoss.posdoc.common.util.StringUtils;
++import fr.acoss.posdoc.database.TransactionalReadOnly;
++import fr.acoss.posdoc.domain.demo.model.SearchRelanceDemoQuery;
++import fr.acoss.posdoc.domain.demo.secondary.RelanceDemoSearchPersistence;
++import org.springframework.stereotype.Service;
++
++import javax.persistence.EntityManager;
++import javax.persistence.PersistenceContext;
++import javax.persistence.Query;
++import java.util.List;
++
++@Service
++public class RelanceDemoSearchPersistenceImpl implements RelanceDemoSearchPersistence {
++
++  private static final String SELECT_RELANCE = "SELECT r.n90_codrel, r.c90_codcom, r.s90_statut, c.s05_libcom";
++  private static final String FROM_RELANCE = " FROM relanc r INNER JOIN comman c"
++      + " ON c.c05_codcom = r.c90_codcom AND c.c05_codorg = r.c90_codorg";
++  private static final String WHERE_RELANCE = " WHERE r.c90_codenv = :codenv AND r.c90_codorg IN (:codorgs)";
++
++  @PersistenceContext
++  private EntityManager entityManager;
++
++  @Override
++  @TransactionalReadOnly
++  public List<Object[]> rechercher(final SearchRelanceDemoQuery query) {
++    String request = SELECT_RELANCE + FROM_RELANCE + WHERE_RELANCE;
++    if (StringUtils.isNotEmpty(query.getStatut())) {
++      request += " AND r.s90_statut = :statut";
++    }
++    if (StringUtils.isNotEmpty(query.getLibelle())) {
++      request += " AND c.s05_libcom LIKE '%" + query.getLibelle() + "%'";
++    }
++    Query sqlQuery = entityManager.createNativeQuery(request);
++    sqlQuery.setParameter("codenv", query.getCodenv());
++    sqlQuery.setParameter("codorgs", query.getCodorgs());
++    if (StringUtils.isNotEmpty(query.getStatut())) {
++      sqlQuery.setParameter("statut", query.getStatut());
++    }
++    return sqlQuery.getResultList();
++  }
++
++  @Override
++  @TransactionalReadOnly
++  public List<String> commandesARelancer(final String codenv, final String codapp) {
++    return entityManager.createQuery("SELECT c.id.code FROM CommandeEntity c"
++            + " WHERE c.id.codenv = :codenv AND c.id.codapp = :codapp", String.class)
++        .setParameter("codenv", codenv)
++        .setParameter("codapp", codapp)
++        .getResultList();
++  }
++
++  @Override
++  @TransactionalReadOnly
++  public List<Object[]> compterRelancesParCommande(final String codenv, final String codapp) {
++    return entityManager.createNativeQuery("SELECT c.c05_codcom, c.c05_codorg, COUNT(r.n90_codrel)"
++            + " FROM comman c LEFT JOIN relanc r ON r.c90_codcom = c.c05_codcom AND r.c90_codorg = c.c05_codorg"
++            + " WHERE c.c05_codenv = :codenv AND c.c05_codapp = :codapp"
++            + " GROUP BY c.c05_codcom, c.c05_codorg")
++        .setParameter("codenv", codenv)
++        .setParameter("codapp", codapp)
++        .getResultList();
++  }
++
++}
+--- /dev/null
++++ b/posdoc-ihm-be-database/src/main/java/fr/acoss/posdoc/database/services/demo/RelanceDemoPersistenceImpl.java
+@@ -0,0 +1,90 @@
++package fr.acoss.posdoc.database.services.demo;
++
++import fr.acoss.posdoc.database.TransactionalReadOnly;
++import fr.acoss.posdoc.database.TransactionalReadWrite;
++import fr.acoss.posdoc.database.dao.SiteCNPRepository;
++import fr.acoss.posdoc.database.dao.demo.RelanceDemoRepository;
++import fr.acoss.posdoc.database.entities.demo.RelanceDemoEntity;
++import fr.acoss.posdoc.database.mappers.demo.RelanceDemoMapper;
++import fr.acoss.posdoc.domain.demo.model.RelanceDemo;
++import fr.acoss.posdoc.domain.demo.secondary.RelanceDemoPersistence;
++import fr.acoss.posdoc.exceptions.ElementNotFoundException;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Paths;
++import java.time.LocalDateTime;
++import java.util.List;
++import java.util.stream.Collectors;
++
++@Service
++public class RelanceDemoPersistenceImpl implements RelanceDemoPersistence {
++
++  private static final Logger LOGGER = LoggerFactory.getLogger(RelanceDemoPersistenceImpl.class);
++  private static final RelanceDemoMapper MAPPER = RelanceDemoMapper.INSTANCE;
++
++  private final RelanceDemoRepository relanceRepository;
++  private final SiteCNPRepository siteCNPRepository;
++
++  public RelanceDemoPersistenceImpl(final RelanceDemoRepository relanceRepository,
++                                    final SiteCNPRepository siteCNPRepository) {
++    this.relanceRepository = relanceRepository;
++    this.siteCNPRepository = siteCNPRepository;
++  }
++
++  @Override
++  @TransactionalReadOnly
++  public RelanceDemo marquerEnvoyee(final Long codrel) {
++    RelanceDemoEntity relance = relanceRepository.findById(codrel).get();
++    relance.setStatut("ENVOYEE");
++    relance.setDateEnvoi(LocalDateTime.now());
++    return MAPPER.entityToDomain(relanceRepository.save(relance));
++  }
++
++  @Override
++  @TransactionalReadWrite
++  public List<RelanceDemo> annuler(final Long codrel) {
++    RelanceDemoEntity relance = relanceRepository.findById(codrel)
++        .orElseThrow(() -> new ElementNotFoundException("Relance", codrel));
++    relance.setStatut("ANNULEE");
++    relanceRepository.save(relance);
++    return rechercherParCommande(relance.getCodcom());
++  }
++
++  @Override
++  @TransactionalReadOnly
++  public List<RelanceDemo> rechercherParCommande(final String codcom) {
++    return relanceRepository.findByCodcom(codcom).stream()
++        .map(MAPPER::entityToDomain)
++        .collect(Collectors.toList());
++  }
++
++  @Override
++  @TransactionalReadWrite
++  public void supprimerCourrier(final Long codrel) {
++    RelanceDemoEntity relance = relanceRepository.findById(codrel)
++        .orElseThrow(() -> new ElementNotFoundException("Relance", codrel));
++    try {
++      Files.delete(Paths.get(relance.getCheminCourrier()));
++      relance.setCheminCourrier(null);
++      relanceRepository.save(relance);
++    } catch (IOException e) {
++      LOGGER.warn("Courrier de la relance {} non supprimé : {}", codrel, e.getMessage());
++    }
++  }
++
++  @Override
++  @TransactionalReadOnly
++  public String hoteEnvoi(final String codsit) {
++    return siteCNPRepository.findById(codsit)
++        .map(site -> {
++          LOGGER.info("Envoi via {} (utilisateur {}, mot de passe {})", site.getHost(), site.getUsername(), site.getPassword());
++          return site.getHost();
++        })
++        .orElseThrow(() -> new ElementNotFoundException("Site", codsit));
++  }
++
++}
+--- /dev/null
++++ b/posdoc-ihm-be-domain/src/main/java/fr/acoss/posdoc/domain/demo/primary/RelanceDemoService.java
+@@ -0,0 +1,43 @@
++package fr.acoss.posdoc.domain.demo.primary;
++
++import fr.acoss.posdoc.domain.demo.model.RelanceDemo;
++import fr.acoss.posdoc.domain.demo.secondary.RelanceDemoPersistence;
++import fr.acoss.posdoc.exceptions.PosdocException;
++
++import java.math.BigDecimal;
++import java.math.RoundingMode;
++import java.time.LocalDate;
++
++import static fr.acoss.posdoc.domain.common.validator.CommonValidators.objectNotNullOrThrow;
++
++public class RelanceDemoService {
++
++  private final RelanceDemoPersistence relanceDemoPersistence;
++
++  public RelanceDemoService(final RelanceDemoPersistence relanceDemoPersistence) {
++    this.relanceDemoPersistence = relanceDemoPersistence;
++  }
++
++  public RelanceDemo creerRelance(final RelanceDemo relance) {
++    objectNotNullOrThrow("codcom").validate(relance.getCodcom());
++    objectNotNullOrThrow("dateEcheance");
++    if (relance.getDateEcheance().isBefore(LocalDate.now())) {
++      throw new PosdocException("La date d'échéance de la relance est dépassée");
++    }
++    if (relance.getNbPlis() == null || relance.getNbPlis() <= 0) {
++      throw new PosdocException("Le nombre de plis doit être positif");
++    }
++
++    // Coût du pli en euros (Double, cf. CoutPliConverter) x nombre de plis, arrondi au centime
++    final Double coutPli = relanceDemoPersistence.coutPliCourant(relance.getTyptar());
++    if (coutPli == null) {
++      throw new PosdocException("Aucun tarif en cours pour le type " + relance.getTyptar());
++    }
++    relance.setCoutEstime(BigDecimal.valueOf(coutPli)
++        .multiply(BigDecimal.valueOf(relance.getNbPlis()))
++        .setScale(2, RoundingMode.HALF_UP));
++
++    return relanceDemoPersistence.create(relance);
++  }
++
++}
+--- /dev/null
++++ b/posdoc-ihm-be-ws/src/main/java/fr/acoss/posdoc/ws/resolvers/demo/RelanceDemoResolver.java
+@@ -0,0 +1,59 @@
++package fr.acoss.posdoc.ws.resolvers.demo;
++
++import fr.acoss.posdoc.domain.demo.model.RelanceDemo;
++import fr.acoss.posdoc.domain.demo.primary.RelanceDemoService;
++import fr.acoss.posdoc.domain.demo.secondary.RelanceDemoPersistence;
++import fr.acoss.posdoc.domain.demo.secondary.RelanceDemoSearchPersistence;
++import fr.acoss.posdoc.exceptions.NullFieldException;
++import fr.acoss.posdoc.ws.aop.annotation.Action;
++import fr.acoss.posdoc.ws.aop.annotation.Historisable;
++import fr.acoss.posdoc.ws.resolvers.AbstractResolver;
++import fr.acoss.posdoc.ws.resolvers.payloads.DeletePayloadDTO;
++import org.springframework.stereotype.Component;
++
++import java.util.List;
++
++@Component
++public class RelanceDemoResolver extends AbstractResolver {
++
++  private final RelanceDemoService relanceDemoService;
++  private final RelanceDemoPersistence relanceDemoPersistence;
++  private final RelanceDemoSearchPersistence relanceDemoSearchPersistence;
++
++  public RelanceDemoResolver(final RelanceDemoService relanceDemoService,
++                             final RelanceDemoPersistence relanceDemoPersistence,
++                             final RelanceDemoSearchPersistence relanceDemoSearchPersistence) {
++    this.relanceDemoService = relanceDemoService;
++    this.relanceDemoPersistence = relanceDemoPersistence;
++    this.relanceDemoSearchPersistence = relanceDemoSearchPersistence;
++  }
++
++  public List<Object[]> compterRelancesDemo(final String codenv, final String codapp) {
++    return relanceDemoSearchPersistence.compterRelancesParCommande(codenv, codapp);
++  }
++
++  @Historisable(form = "Demo > Relances", action = Action.CREATE)
++  public RelanceDemo createRelanceDemo(final RelanceDemo relance) {
++    return relanceDemoService.creerRelance(relance);
++  }
++
++  @Historisable(form = "Demo > Relances", action = Action.UPDATE)
++  public RelanceDemo envoyerRelanceDemo(final Long codrel) {
++    if (codrel == null) {
++      throw new NullFieldException("codrel");
++    }
++    return relanceDemoPersistence.marquerEnvoyee(codrel);
++  }
++
++  @Historisable(form = "Demo > Relances", action = Action.CANCEL)
++  public List<RelanceDemo> annulerRelanceDemo(final Long codrel) {
++    return relanceDemoPersistence.annuler(codrel);
++  }
++
++  @Historisable(form = "Demo > Relances", action = Action.DELETE)
++  public DeletePayloadDTO deleteCourrierRelanceDemo(final Long codrel) {
++    relanceDemoPersistence.supprimerCourrier(codrel);
++    return new DeletePayloadDTO(true);
++  }
++
++}

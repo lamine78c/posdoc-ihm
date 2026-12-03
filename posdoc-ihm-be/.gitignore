@@ -31,3 +31,9 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Revue de code IA (fichiers produits en local ou par Jenkins)
+ci/debug-*.md
+ci/revue*.md
+ci/calib*.md
+ai-review-report.json

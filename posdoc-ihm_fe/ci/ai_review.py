@@ -18,7 +18,8 @@ Variables d'environnement :
   QWEN_TOKEN        token IA Factory
   QWEN_MODEL        (optionnel) défaut: qwen36-35b-a3b (rapide) ; qwen-27b possible (plus lent)
   CONSOLIDATE       (optionnel) 0 pour désactiver la passe finale de consolidation
-  REVIEW_RULES      (optionnel) chemin d'un fichier de règles, défaut: REVIEW_RULES.md
+  REVIEW_RULES      (optionnel) chemin d'un fichier de règles, défaut: REVIEW_RULES.md situé à côté
+                    du script (quel que soit le répertoire courant)
   REVIEW_EXPERTISE  (optionnel) domaine d'expertise du reviewer, défaut: Angular/TypeScript/RxJS…
                     ex. pour un back : "Java 21, Spring Boot, Spring Data JPA et GraphQL"
   BATCH_CHARS       (optionnel) taille max d'un lot de diff, défaut: 5000 caractères
@@ -39,6 +40,10 @@ Variables d'environnement :
   REPORT_FILE       (optionnel) chemin d'un rapport JSON (durée, tokens, remarques…) pour Jenkins
   CA_BUNDLE         (optionnel) chemin d'un certificat d'AC interne (.pem)
   PREFLIGHT_TIMEOUT (optionnel) délai du test d'accès à l'IA Factory, défaut: 15 s
+
+Langage : les fichiers .java reçoivent leurs propres motifs pré-détectés (HINT_PATTERNS_JAVA) et des
+consignes Java dans le prompt (PROMPT_LANG / CONSOLIDATE_LANG) ; les autres fichiers gardent le
+comportement historique (TypeScript/Angular).
 
 Usage :
   python ai_review.py --diff-file calibration/calibration.diff -> revue d'un diff local, sans GitLab (étalonnage)
@@ -118,25 +123,17 @@ Sévérités (applique-les strictement) :
 - 🟠 important : bug probable en conditions réelles (null non géré, erreur non gérée, mauvaise logique)
 - 🟡 mineur : robustesse, nommage, test fragile, amélioration souhaitable
 Plafonds de sévérité :
-- un accès possible à null/undefined (sans `?.`) ou une erreur non gérée : 🟠 au maximum, jamais 🔴 ;
-- un problème dans un fichier de test (.spec.ts) : 🟡 au maximum ;
+{caps}
 - une faute de frappe dans un nom utilisé de façon cohérente : 🟡 au maximum.
 
-Chaînage optionnel `?.` : il court-circuite TOUTE la suite de l'expression.
-Exemple : `x?.items?.map(f).join(',').length` vaut `undefined`, SANS erreur, si `x` ou `items` est absent ;
-le `.join()` et le `.length` ne sont alors jamais exécutés. Ne signale JAMAIS de plantage sur une
-expression qui contient déjà `?.` en amont de l'accès concerné. Un `?? valeurParDéfaut` absent n'est
-un problème que si `undefined` est ensuite réellement utilisé de façon dangereuse.
-Ne signale JAMAIS d'erreur de compilation, de typage ou de lint (TS2564, readonly, types…) :
-le build et Sonar les détectent déjà. Concentre-toi sur les bugs qui passent la compilation.
+{lang_facts}
 
 {format}
 
-À signaler en priorité (🟠) : accès non protégé à une valeur pouvant être null/undefined
-(ex. `result.data.x`, `errors[0].message`), erreur non gérée, abonnement jamais libéré.
+{priority}
 Ne fais AUCUNE remarque de style ou de formatage. Si tu conclus toi-même que le code est correct,
 ne le signale pas. Ne répète pas le même problème deux fois.
-Avant d'affirmer que quelque chose MANQUE (un return, une vérification, un import, un désabonnement),
+Avant d'affirmer que quelque chose MANQUE {missing},
 vérifie-le dans le CONTEXTE ci-dessous : s'il y est, ne le signale pas.
 Ne signale que des problèmes liés aux lignes modifiées du diff ; le contexte sert seulement à comprendre.
 Utilise les numéros de ligne du contexte pour situer les problèmes.
@@ -149,8 +146,7 @@ Réponds en français, en Markdown.
 
 POINTS À EXAMINER — détectés automatiquement dans les lignes ajoutées (ce ne sont PAS forcément des bugs) :
 {hints}
-Vérifie CHACUN de ces points avec le contexte. Si aucune protection n'existe en amont (pas de `?.`,
-pas de test de longueur ou de nullité, pas de valeur par défaut), SIGNALE-LE. Ne l'ignore que si tu
+Vérifie CHACUN de ces points avec le contexte. Si aucune protection n'existe en amont {protection}, SIGNALE-LE. Ne l'ignore que si tu
 vois concrètement la protection dans le code.
 
 CONTEXTE — code des fichiers APRÈS modification (numéroté, pour comprendre le code autour du diff) :
@@ -160,6 +156,59 @@ DIFF À ANALYSER :
 ```diff
 {diff}
 ```"""
+
+# Fragments du prompt propres au langage du lot. "default" = texte historique (TypeScript/Angular),
+# à garder STRICTEMENT identique : le prompt du front ne doit pas changer d'un octet.
+PROMPT_LANG = {
+    "default": {
+        "caps": "- un accès possible à null/undefined (sans `?.`) ou une erreur non gérée : 🟠 au maximum, jamais 🔴 ;\n"
+                "- un problème dans un fichier de test (.spec.ts) : 🟡 au maximum ;",
+        "lang_facts": "Chaînage optionnel `?.` : il court-circuite TOUTE la suite de l'expression.\n"
+                      "Exemple : `x?.items?.map(f).join(',').length` vaut `undefined`, SANS erreur, si `x` ou `items` est absent ;\n"
+                      "le `.join()` et le `.length` ne sont alors jamais exécutés. Ne signale JAMAIS de plantage sur une\n"
+                      "expression qui contient déjà `?.` en amont de l'accès concerné. Un `?? valeurParDéfaut` absent n'est\n"
+                      "un problème que si `undefined` est ensuite réellement utilisé de façon dangereuse.\n"
+                      "Ne signale JAMAIS d'erreur de compilation, de typage ou de lint (TS2564, readonly, types…) :\n"
+                      "le build et Sonar les détectent déjà. Concentre-toi sur les bugs qui passent la compilation.",
+        "priority": "À signaler en priorité (🟠) : accès non protégé à une valeur pouvant être null/undefined\n"
+                    "(ex. `result.data.x`, `errors[0].message`), erreur non gérée, abonnement jamais libéré.",
+        "missing": "(un return, une vérification, un import, un désabonnement)",
+        "protection": "(pas de `?.`,\npas de test de longueur ou de nullité, pas de valeur par défaut)",
+    },
+    "java": {
+        "caps": "- un accès possible à null (NullPointerException, `Optional.get()` sur un Optional vide) ou une exception\n"
+                "  non gérée : 🟠 au maximum, jamais 🔴 ;\n"
+                "- un problème dans un fichier de test (`src/test/`, `*Test.java`, `*IT.java`) : 🟡 au maximum ;",
+        "lang_facts": "Java : sur un Optional vide, `orElse`, `orElseGet`, `orElseThrow(fournisseur)`, `ifPresent` et `map` ne lèvent\n"
+                      "AUCUNE exception non voulue ; seuls `get()` et `orElseThrow()` sans argument lèvent NoSuchElementException.\n"
+                      "Une valeur n'est pas null juste après `new`, après `Objects.requireNonNull` ni dans la branche d'un test de\n"
+                      "nullité. Ne signale un risque de null que si la valeur peut réellement l'être (méthode qui renvoie null,\n"
+                      "`Map.get`, champ optionnel d'une entrée, résultat de requête absent).\n"
+                      "Ne signale JAMAIS d'erreur de compilation, de typage ou de lint (types, génériques, imports, annotations,\n"
+                      "Lombok…) : le build et Sonar les détectent déjà. Concentre-toi sur les bugs qui passent la compilation.",
+        "priority": "À signaler en priorité (🟠) : `Optional.get()` sans vérification, valeur pouvant être null utilisée sans test,\n"
+                    "exception avalée ou non gérée, ressource (flux, fichier, connexion) jamais fermée.",
+        "missing": "(un return, une vérification, un filtre, une transaction, une fermeture de ressource)",
+        "protection": "(pas de test de nullité ou\nd'`isPresent()`, pas de valeur par défaut, pas de paramètre lié `:param`)",
+    },
+}
+
+# Extensions des fichiers front : un lot qui en contient garde toujours les consignes historiques.
+FRONT_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".scss", ".css")
+
+
+def prompt_language(paths, all_paths=()):
+    """Langage des consignes du prompt pour un lot : "java" si le lot contient un fichier .java, ou si
+    le lot ne contient que des fichiers neutres (yml, sql, graphqls, xml…) dans une MR qui contient du
+    Java ; "default" sinon (comportement historique, inchangé pour le front)."""
+    paths = [p.split(" (partie ")[0] for p in paths]
+    if any(p.endswith(".java") for p in paths):
+        return "java"
+    if any(p.endswith(FRONT_EXTENSIONS) for p in paths):
+        return "default"
+    if any(p.split(" (partie ")[0].endswith(".java") for p in all_paths):
+        return "java"
+    return "default"
 
 
 def env(name, default=None, required=True):
@@ -422,12 +471,49 @@ HINT_PATTERNS = [
     (re.compile(r"new Date\(\s*['\"]\d{4}-\d{2}-\d{2}['\"]\s*\)"), "new Date('YYYY-MM-DD') interprété en UTC"),
 ]
 
+# Motifs propres au Java (lignes ajoutées des fichiers .java). Génériques et peu bruyants : un motif
+# ne doit viser qu'une construction presque toujours fautive, ou à vérifier systématiquement.
+_LOGGER = r"\b\w*(?:log|LOG|Log)\w*\.(?:trace|debug|info|warn|error)\("
+# Concaténation d'une valeur (et non d'une constante CONSTANTE ou Classe.CONSTANTE, sans risque)
+_CONCAT_VALUE = r"\s*\+\s*(?!(?:[A-Z]\w*\.)?[A-Z][A-Z0-9_]*\b(?!\s*\())[A-Za-z_]"
+HINT_PATTERNS_JAVA = [
+    (re.compile(r"'%?\"\)?" + _CONCAT_VALUE),
+     "valeur concaténée entre quotes dans une requête SQL/JPQL : risque d'injection, utiliser un paramètre lié"),
+    (re.compile(r"\"[^\"]*\b(?:SELECT|WHERE|AND|OR|FROM|JOIN|SET|BY|select|where|from|join)\b[^\"]*"
+                r"(?:[=<>(]|\b(?:LIKE|IN|BY|like|in))\s*\"" + _CONCAT_VALUE),
+     "variable concaténée dans une requête SQL/JPQL : risque d'injection, utiliser un paramètre lié"),
+    (re.compile(_LOGGER + r"[^;]*(?i:password|passwd|pwd\b|motdepasse|mot_de_passe|secret|token|iban|\bnir\b|numss)"),
+     "log d'une donnée sensible (mot de passe, token, IBAN, NIR…)"),
+    (re.compile(r"\bfind\w*\([^;]*\)\.get\(\)|\b\w*[oO]pt(?:ional)?\w*\.get\(\)|\.orElseThrow\(\)"),
+     "Optional.get() / orElseThrow() sans argument : NoSuchElementException si l'Optional est vide"),
+    (re.compile(r"new BigDecimal\(\s*(?:-?\d+\.\d+\s*\)|\(double\)|[^\"()]*[\w)]\s*[*/]\s*[\w(])"),
+     "new BigDecimal(double) : valeur binaire imprécise, utiliser BigDecimal.valueOf(d) ou new BigDecimal(String)"),
+    (re.compile(r"catch\s*\([^)]*\)\s*\{\s*\}"), "catch vide : exception avalée"),
+    (re.compile(r"catch\s*\([^)]*\)\s*\{\s*" + _LOGGER + r"[^;]*\);\s*\}"),
+     "catch qui ne fait que journaliser : vérifier que l'erreur n'est pas avalée"),
+    (re.compile(_LOGGER + r"[^;]*\b\w+\.getMessage\(\)\s*\)\s*;"),
+     "seul getMessage() est journalisé (pile perdue) : vérifier que l'exception n'est pas avalée"),
+    (re.compile(r"\.printStackTrace\(\)"), "printStackTrace : utiliser le logger (et ne pas avaler l'exception)"),
+    (re.compile(r"System\.(?:out|err)\.print"), "System.out/err : utiliser le logger, vérifier l'absence de donnée sensible"),
+    (re.compile(r"\.getSingleResult\(\)"),
+     "getSingleResult() lève NoResultException si aucune ligne (NonUniqueResultException si plusieurs)"),
+    (re.compile(r"[\w)]\s*[!=]=\s*\"|\"\s*[!=]=\s*[\w(]"), "chaîne comparée avec == ou != au lieu de equals()"),
+    (re.compile(r"\bstatic\s+(?:final\s+)?(?:SimpleDateFormat|DecimalFormat)\b"),
+     "SimpleDateFormat/DecimalFormat partagé : non thread-safe"),
+]
+
+
+def hint_patterns_for(path):
+    """Motifs de pré-détection adaptés au fichier : Java pour les .java, historiques (front) sinon."""
+    return HINT_PATTERNS_JAVA if path.endswith(".java") else HINT_PATTERNS
+
 
 def find_hints(batch):
     """Parcourt les lignes ajoutées des diffs du lot et renvoie les motifs à risque trouvés."""
     hints = []
     for label, chunk in batch:
         path = label.split(" (partie ")[0]
+        patterns = hint_patterns_for(path)
         new_line = 0
         for line in chunk.splitlines():
             m = HUNK_RE.match(line)
@@ -438,7 +524,7 @@ def find_hints(batch):
                 continue
             if line.startswith("+"):
                 code = line[1:]
-                for rx, why in HINT_PATTERNS:
+                for rx, why in patterns:
                     if rx.search(code):
                         hints.append(f"- `{path}` ligne {new_line} : `{code.strip()[:140]}` → {why}")
                         break  # une seule détection par ligne
@@ -563,7 +649,7 @@ partielles d'une même merge request (chaque analyse ne voyait qu'une partie du 
 Produis la revue FINALE :
 - fusionne les doublons (même problème signalé plusieurs fois) en une seule remarque
 - supprime les remarques qui se contredisent (qui concluent elles-mêmes que le code est correct)
-- CONSERVE les remarques sur les accès non protégés à des valeurs null/undefined et les erreurs non gérées
+- CONSERVE les remarques sur les accès non protégés à des valeurs {keep} et les erreurs non gérées
 - tu peux BAISSER une sévérité, mais tu ne dois JAMAIS l'augmenter (ex. 🟡 ne devient jamais 🟠)
 - supprime les remarques sur les tests qui ne sont que des conseils de robustesse ou de style
 - réévalue les sévérités strictement :
@@ -571,10 +657,9 @@ Produis la revue FINALE :
   (supprime toute remarque sur une erreur de compilation, de typage ou de lint : le build les détecte)
   🟠 important = bug probable en conditions réelles
   🟡 mineur = robustesse, nommage, test fragile
-  Plafonds : accès null/undefined ou erreur non gérée → 🟠 au maximum ; fichier .spec.ts → 🟡 au maximum ;
+  Plafonds : {caps}
   faute de frappe cohérente → 🟡.
-- SUPPRIME toute remarque affirmant qu'une expression plante alors qu'elle utilise déjà `?.` en amont
-  (le chaînage optionnel court-circuite toute la suite de l'expression : `a?.b?.map(f).join()` ne plante pas)
+{lang_drop}
 - trie par sévérité (🔴 puis 🟠 puis 🟡)
 - n'ajoute AUCUN nouveau problème, ne modifie pas les corrections proposées sauf pour les raccourcir
 
@@ -586,6 +671,23 @@ Réponds en français, en Markdown, sans introduction ni conclusion.
 Remarques à consolider :
 
 {findings}"""
+
+# Fragments de la consolidation propres au langage de la MR ("default" = texte historique, inchangé).
+CONSOLIDATE_LANG = {
+    "default": {
+        "keep": "null/undefined",
+        "caps": "accès null/undefined ou erreur non gérée → 🟠 au maximum ; fichier .spec.ts → 🟡 au maximum ;",
+        "lang_drop": "- SUPPRIME toute remarque affirmant qu'une expression plante alors qu'elle utilise déjà `?.` en amont\n"
+                     "  (le chaînage optionnel court-circuite toute la suite de l'expression : `a?.b?.map(f).join()` ne plante pas)",
+    },
+    "java": {
+        "keep": "pouvant être null (dont `Optional.get()`)",
+        "caps": "accès null ou exception non gérée → 🟠 au maximum ; fichier de test (`src/test/`, `*Test.java`,\n"
+                "  `*IT.java`) → 🟡 au maximum ;",
+        "lang_drop": "- SUPPRIME toute remarque affirmant que `orElse`, `orElseGet`, `orElseThrow(fournisseur)` ou `ifPresent`\n"
+                     "  plante sur un Optional vide (seuls `get()` et `orElseThrow()` sans argument lèvent une exception)",
+    },
+}
 
 
 FALLBACK_SUFFIX = """
@@ -719,13 +821,15 @@ def review_batch(i, n, batch, ctx):
     state = {"hdrs": {}, "plan_b": False}
 
     def build_prompt(b):
+        lang = PROMPT_LANG[prompt_language([p for p, _ in b], ctx.get("all_paths", ()))]
         return PROMPT.format(
             rules=ctx["rules"], title=ctx["title"], description=ctx["description"],
             all_files=ctx["all_files"], no_issue=NO_ISSUE, format=OUTPUT_FORMAT,
             expertise=os.environ.get("REVIEW_EXPERTISE", DEFAULT_EXPERTISE),
             context=build_context(ctx, b),
             hints=find_hints(b),
-            diff="\n".join(c for _, c in b))
+            diff="\n".join(c for _, c in b),
+            **lang)
 
     def attempt(p, think, lbl, tag):
         if not quota_ok():
@@ -828,6 +932,13 @@ def arg_value(name):
     return None
 
 
+def rules_file():
+    """Fichier de règles : REVIEW_RULES s'il est défini, sinon REVIEW_RULES.md à côté du script
+    (et non dans le répertoire courant, qui peut être la racine du dépôt)."""
+    return os.environ.get("REVIEW_RULES") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "REVIEW_RULES.md")
+
+
 def load_local_diff(path):
     """Lit un diff unifié local (git diff, ou fichier d'étalonnage) au format des diffs GitLab."""
     with open(path, encoding="utf-8-sig") as f:
@@ -894,7 +1005,7 @@ def main():
     max_chars = int(env("MAX_DIFF_CHARS", "200000"))
     batch_chars = int(env("BATCH_CHARS", "5000"))
     parallel = int(env("PARALLEL", "3"))
-    rules_path = env("REVIEW_RULES", "REVIEW_RULES.md", required=False)
+    rules_path = rules_file()
     skip_label = os.environ.get("SKIP_LABEL", "no-ai-review")
     write_report(mr=iid, project=project, model=ctx["model"], status="started")
 
@@ -933,6 +1044,9 @@ def main():
     if rules_path and os.path.exists(rules_path):
         with open(rules_path, encoding="utf-8-sig") as f:
             rules = f.read()
+        log(f"Règles du projet chargées : {rules_path}")
+    else:
+        log(f"ATTENTION : fichier de règles introuvable ({rules_path}) : revue SANS les règles du projet.")
 
     ctx.update(
         project_api=mr_api.split("/merge_requests/")[0],
@@ -942,6 +1056,7 @@ def main():
         title=mr.get("title", ""),
         description=(mr.get("description") or "(vide)")[:3000],
         all_files="\n".join(f"- {p}" for p, _ in chunks),
+        all_paths=[p for p, _ in chunks],
     )
 
     def publish(body):
@@ -1012,8 +1127,10 @@ def main():
     # Passe de consolidation : dédoublonnage, sévérités, tri, format homogène
     if findings and os.environ.get("CONSOLIDATE", "1") != "0":
         log("Consolidation de la revue…")
+        lang = CONSOLIDATE_LANG[prompt_language(ctx["all_paths"])]
         res = review_batch_raw(ctx, CONSOLIDATE_PROMPT.format(
-            no_issue=NO_ISSUE, format=OUTPUT_FORMAT, findings="\n\n---\n\n".join(findings)), "consolidation")
+            no_issue=NO_ISSUE, format=OUTPUT_FORMAT, findings="\n\n---\n\n".join(findings), **lang),
+            "consolidation")
         if res:
             tokens_in += res[1].get("prompt_tokens") or 0
             tokens_out += res[1].get("completion_tokens") or 0

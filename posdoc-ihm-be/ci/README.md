@@ -1,0 +1,123 @@
+# Revue de code IA des merge requests
+
+Ce dossier contient l'outil de revue de code automatique des merge requests de `posdoc-ihm-be`.
+Il s'appuie sur l'**IA Factory** (modèle Qwen hébergé en interne) : **le code ne sort pas du SI**.
+
+À chaque MR, un commentaire « 🤖 Revue IA » est posté (puis mis à jour à chaque nouveau commit)
+avec les problèmes repérés, classés par sévérité. **C'est une aide à la revue, pas un verdict** :
+le relecteur humain reste seul juge, et la revue ne bloque jamais le merge.
+
+Le script `ai_review.py` est le même que celui du front (`posdoc-ihm-fe/ci/ai_review.py`) :
+toute évolution doit être reportée à l'identique dans les deux dépôts. Les fichiers `.java`
+reçoivent des consignes et des motifs pré-détectés propres à Java ; seuls `REVIEW_RULES.md`,
+le jeu d'étalonnage et le `Jenkinsfile.revue-ia` sont propres au back.
+
+## Contenu
+
+| Fichier | Rôle |
+|---|---|
+| `ai_review.py` | Le script (Python 3, bibliothèque standard uniquement), identique à celui du front |
+| `REVIEW_RULES.md` | Les règles propres au back, lues à chaque revue : **c'est ici qu'on règle l'outil** |
+| `Jenkinsfile.revue-ia` | Le pipeline du job Jenkins dédié |
+| `ca-interne.pem` | Certificat public de l'AC interne (connexions HTTPS depuis le conteneur Jenkins) |
+| `export-ca.ps1` | Régénère `ca-interne.pem` (en cas de renouvellement de l'AC) |
+| `calibration/` | Le test d'étalonnage (diff Java avec bugs cachés + réponses attendues) |
+
+## Fonctionnement
+
+1. GitLab notifie Jenkins (webhook) à l'ouverture d'une MR, à chaque nouveau commit, ou sur un commentaire `/revue-ia`.
+2. Le job `posdoc-ihm-be-revue-ia` lance `ai_review.py` (script et règles lus depuis `develop`).
+3. Le script récupère le diff de la MR et le code autour via l'API GitLab, le découpe en lots, les fait analyser par l'IA Factory, consolide le résultat et poste un commentaire unique sur la MR.
+
+Le script ne fait rien dans ces cas : MR en draft, MR fermée ou fusionnée, label `no-ai-review`,
+commit déjà analysé. Une MR trop volumineuse (plus de 15 lots) reçoit un commentaire court sans analyse.
+
+Le journal indique toujours le fichier de règles chargé (« Règles du projet chargées : … »),
+ou son absence (« ATTENTION : fichier de règles introuvable … »). Sans `REVIEW_RULES`, le script
+prend le `REVIEW_RULES.md` situé à côté de lui, quel que soit le dossier courant.
+
+## Utilisation par l'équipe
+
+| Je veux… | Comment |
+|---|---|
+| Relancer la revue sans nouveau commit | Commenter `/revue-ia` dans la MR |
+| Désactiver la revue sur une MR | Ajouter le label `no-ai-review` |
+| Signaler une remarque fausse | Réagir 👎 sur le commentaire et proposer une ligne dans `REVIEW_RULES.md` |
+| Faire relever un piège récurrent du projet | Ajouter une règle dans `REVIEW_RULES.md` (via une MR) |
+
+## Lancer une revue depuis son poste
+
+PowerShell, depuis la racine du dépôt `posdoc-ihm-be` :
+
+```powershell
+$env:GITLAB_URL       = "https://gitlab.altair.recouv"
+$env:GITLAB_PROJECT   = "adelaide-be/posdoc-ihm/posdoc-ihm-be"
+$env:QWEN_API_BASE    = "https://api.iafactory.urssaf.recouv/productionstack/v1"
+$env:REVIEW_RULES     = "ci\REVIEW_RULES.md"
+$env:REVIEW_EXPERTISE = "Java 11, Spring Boot 2.7, Spring Data JPA/Hibernate 5.6, GraphQL Java Kickstart (graphql-java-tools), MapStruct, Lombok et PostgreSQL"
+$env:GITLAB_TOKEN     = Read-Host "Personal Access Token GitLab (scope api)"
+$env:QWEN_TOKEN       = Read-Host "Token IA Factory"
+$env:MR_IID           = "123"
+
+py ci\ai_review.py --dry-run --out ci\revue-123.md
+```
+
+- `--dry-run` : rien n'est posté sur la MR.
+- `--out fichier.md` : la revue est écrite dans un fichier UTF-8.
+- `$env:DEBUG = "1"` : affiche aussi les remarques brutes de chaque lot (diagnostic).
+- Le token GitLab doit être un **Personal Access Token** (profil → Access tokens), scope `api`,
+  et votre compte doit avoir au moins le rôle **Reporter** sur le projet.
+
+Les fichiers `ci/debug-*.md`, `ci/revue*.md`, `ci/calib*.md` et `ai-review-report.json` sont ignorés par Git.
+
+## Modifier les règles ou le script : toujours étalonner
+
+Avant de committer une modification de `ai_review.py` ou de `REVIEW_RULES.md` (mêmes variables
+`QWEN_*`, `REVIEW_RULES` et `REVIEW_EXPERTISE` que ci-dessus ; GitLab n'est pas utilisé) :
+
+```powershell
+py ci\ai_review.py --diff-file ci\calibration\calibration.diff --out ci\calib-1.md
+```
+
+Comparer `calib-1.md` avec `calibration/ATTENDU.md` (7 vrais bugs, 6 pièges), sur 2 ou 3 exécutions.
+Objectif : au moins 5 bugs sur 7 trouvés, au plus 1 piège signalé.
+Une modification de `ai_review.py` doit aussi être étalonnée sur le front
+(`posdoc-ihm-fe/ci/calibration`), puisque le script est partagé.
+
+## Réglages (variables d'environnement)
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `QWEN_MODEL` | `qwen36-35b-a3b` | Modèle de l'IA Factory |
+| `REVIEW_RULES` | `REVIEW_RULES.md` à côté du script | Fichier de règles du projet |
+| `REVIEW_EXPERTISE` | Angular, TypeScript, RxJS… (Jenkins : Java 11, Spring Boot 2.7…) | Domaine d'expertise du relecteur |
+| `MAX_BATCHES` | `15` | Au-delà, la MR n'est pas analysée |
+| `BATCH_CHARS` | `5000` | Taille d'un lot de diff |
+| `PARALLEL` | `3` | Lots analysés en parallèle |
+| `QUOTA_RESERVE` | `20` | Requêtes IA Factory laissées aux autres usages |
+| `SKIP_LABEL` | `no-ai-review` | Label qui désactive la revue |
+| `CA_BUNDLE` | — | Certificat PEM de l'AC interne (`ci/ca-interne.pem`, utilisé automatiquement par Jenkins) |
+
+La liste complète est en tête de `ai_review.py`.
+
+## Exploitation
+
+- **Quota IA Factory** : 200 requêtes par jour (à confirmer avec l'IA Factory), **partagé avec la revue du front**.
+  Une MR moyenne en consomme 4 à 6. Le script s'arrête avant d'entamer la réserve (`QUOTA_RESERVE`).
+- **Suivi** : chaque build archive `ai-review-report.json` (statut, durée, tokens, nombre de remarques)
+  et l'affiche dans la description du build.
+- **Tokens à renouveler** : le Project Access Token GitLab expire (date fixée à sa création).
+  Prévoir un rappel avant l'échéance et le remplacer dans le credential Jenkins `GITLAB_AI_REVIEW_TOKEN_BACK`.
+
+## Dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `Erreur HTTP 403` sur l'API GitLab | Token sans le bon rôle (Guest) ou sans le scope `api` | Token avec scope `api` et rôle Reporter minimum |
+| `Erreur HTTP 401` | Token expiré ou révoqué | Renouveler le token |
+| `Erreur HTTP 404` sur le projet | `GITLAB_PROJECT` incorrect | Vérifier le chemin du projet dans GitLab (ou utiliser son id numérique) |
+| `Certificat TLS … non reconnu` / `CERTIFICATE_VERIFY_FAILED` | AC interne inconnue de l'image Python | Vérifier que `ci/ca-interne.pem` est présent et à jour (le régénérer avec `export-ca.ps1`) |
+| « fichier de règles introuvable » dans les logs | `REVIEW_RULES` pointe vers un mauvais chemin | Donner un chemin relatif au dossier courant, ou ne pas définir la variable |
+| Stage « Revue IA » toujours ignoré | Le build ne vient pas d'un événement de MR | Vérifier le webhook GitLab (Merge request events) et le déclencheur du job |
+| Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
+| « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
