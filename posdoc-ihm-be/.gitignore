@@ -37,3 +37,4 @@ ci/debug-*.md
 ci/revue*.md
 ci/calib*.md
 ai-review-report.json
+__pycache__/
