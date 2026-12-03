@@ -1,0 +1,100 @@
+#!groovy
+// Job dédié à la revue de code IA des merge requests de posdoc-ihm-fe.
+// Déclenché par le webhook GitLab (événements de merge request et commentaires "/revue-ia").
+// Ne compile rien, ne déploie rien : il appelle seulement l'API GitLab et l'IA Factory.
+// Le script et les règles sont lus depuis la branche configurée dans le job (develop),
+// jamais depuis la branche de la MR.
+
+// ---------------------------------------------------------------------------
+// Paramètres à ajuster avec l'équipe DevOps
+// ---------------------------------------------------------------------------
+// Image Python : remplacer par l'image équivalente du registry interne si besoin
+def PYTHON_IMAGE = 'python:3.12-alpine'
+// Certificat (PEM, public) de l'AC interne, versionné dans le dépôt (produit par export-ca.ps1).
+// Utilisé automatiquement s'il est présent.
+def CA_FILE = 'ci/ca-interne.pem'
+// Alternative : credential Jenkins de type "Secret file" contenant ce certificat.
+// Laisser '' si on utilise CA_FILE ou si l'image fait déjà confiance à l'AC interne.
+def CA_CREDENTIALS_ID = ''
+// L'agent Jenkins a un proxy (prx-tech-cnp.cnp.recouv) mais exclut *.recouv via NO_PROXY,
+// et le flux direct vers l'IA Factory est fermé. true = l'IA Factory passe par le proxy de l'agent,
+// GitLab reste en connexion directe. Mettre false si le flux direct est ouvert un jour.
+def IA_VIA_PROXY = false
+// ---------------------------------------------------------------------------
+
+pipeline {
+  agent { label 'docker' }
+
+  options {
+    timeout(time: 20, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '100'))
+  }
+
+  stages {
+    stage('Revue IA') {
+      // Uniquement quand le build vient d'un événement de MR (webhook GitLab)
+      when { expression { return env.gitlabMergeRequestIid } }
+      steps {
+        script {
+          // Déclenché par un commentaire (/revue-ia) : on force une nouvelle analyse
+          def force = (env.gitlabActionType == 'NOTE') ? '1' : '0'
+          currentBuild.description = "MR !${env.gitlabMergeRequestIid} (${env.gitlabActionType})"
+
+          def creds = [
+            string(credentialsId: 'GITLAB_AI_REVIEW_TOKEN', variable: 'GITLAB_TOKEN'),
+            string(credentialsId: 'IAFACTORY_TOKEN', variable: 'QWEN_TOKEN')
+          ]
+          if (CA_CREDENTIALS_ID) {
+            creds << file(credentialsId: CA_CREDENTIALS_ID, variable: 'CA_BUNDLE')
+          }
+          def envVars = [
+            "GITLAB_URL=https://gitlab.altair.recouv",
+            "GITLAB_PROJECT=adelaide-be/posdoc-ihm/posdoc-ihm-fe",
+            "MR_IID=${env.gitlabMergeRequestIid}",
+            "QWEN_API_BASE=https://api.iafactory.urssaf.recouv/productionstack/v1",
+            "REVIEW_RULES=ci/REVIEW_RULES.md",
+            "REPORT_FILE=ai-review-report.json",
+            "FORCE=${force}"
+          ]
+          if (IA_VIA_PROXY) {
+            // Seuls ces hôtes restent en direct : tout le reste (dont l'IA Factory) passe par le proxy de l'agent
+            def direct = 'gitlab.altair.recouv,localhost,127.0.0.1'
+            envVars << "NO_PROXY=${direct}"
+            envVars << "no_proxy=${direct}"
+          }
+          if (!CA_CREDENTIALS_ID && CA_FILE && fileExists(CA_FILE)) {
+            echo "Certificat de l'AC interne : ${CA_FILE}"
+            envVars << "CA_BUNDLE=${CA_FILE}"
+          }
+
+          docker.image(PYTHON_IMAGE).inside {
+            withCredentials(creds) {
+              withEnv(envVars) {
+                sh 'python3 ci/ai_review.py'
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      // Rapport JSON (statut, durée, tokens, nombre de remarques) pour suivre l'outil dans le temps
+      archiveArtifacts artifacts: 'ai-review-report.json', allowEmptyArchive: true
+      script {
+        // readJSON vient du plugin "Pipeline Utility Steps" : s'il manque, on ne fait pas échouer le build
+        try {
+          if (fileExists('ai-review-report.json')) {
+            def r = readJSON file: 'ai-review-report.json'
+            def f = r.findings ? " (🔴${r.findings.bloquant} 🟠${r.findings.important} 🟡${r.findings.mineur})" : ''
+            currentBuild.description = "MR !${r.mr} : ${r.status}${f}"
+          }
+        } catch (err) {
+          echo "Description du build non mise à jour : ${err.message}"
+        }
+      }
+    }
+  }
+}

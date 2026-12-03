@@ -1,0 +1,106 @@
+# Revue de code IA des merge requests
+
+Ce dossier contient l'outil de revue de code automatique des merge requests de `posdoc-ihm-fe`.
+Il s'appuie sur l'**IA Factory** (modèle Qwen hébergé en interne) : **le code ne sort pas du SI**.
+
+À chaque MR, un commentaire « 🤖 Revue IA » est posté (puis mis à jour à chaque nouveau commit)
+avec les problèmes repérés, classés par sévérité. **C'est une aide à la revue, pas un verdict** :
+le relecteur humain reste seul juge, et la revue ne bloque jamais le merge.
+
+## Contenu
+
+| Fichier | Rôle |
+|---|---|
+| `ai_review.py` | Le script (Python 3, bibliothèque standard uniquement) |
+| `REVIEW_RULES.md` | Les règles propres au projet, lues à chaque revue : **c'est ici qu'on règle l'outil** |
+| `Jenkinsfile.revue-ia` | Le pipeline du job Jenkins dédié |
+| `ca-interne.pem` | Certificat public de l'AC interne (connexions HTTPS depuis le conteneur Jenkins) |
+| `export-ca.ps1` | Régénère `ca-interne.pem` (en cas de renouvellement de l'AC) |
+| `calibration/` | Le test d'étalonnage (diff avec bugs cachés + réponses attendues) |
+
+## Fonctionnement
+
+1. GitLab notifie Jenkins (webhook) à l'ouverture d'une MR, à chaque nouveau commit, ou sur un commentaire `/revue-ia`.
+2. Le job `posdoc-ihm-fe-revue-ia` lance `ai_review.py` (script et règles lus depuis `develop`).
+3. Le script récupère le diff de la MR et le code autour via l'API GitLab, le découpe en lots, les fait analyser par l'IA Factory, consolide le résultat et poste un commentaire unique sur la MR.
+
+Le script ne fait rien dans ces cas : MR en draft, MR fermée ou fusionnée, label `no-ai-review`,
+commit déjà analysé. Une MR trop volumineuse (plus de 15 lots) reçoit un commentaire court sans analyse.
+
+## Utilisation par l'équipe
+
+| Je veux… | Comment |
+|---|---|
+| Relancer la revue sans nouveau commit | Commenter `/revue-ia` dans la MR |
+| Désactiver la revue sur une MR | Ajouter le label `no-ai-review` |
+| Signaler une remarque fausse | Réagir 👎 sur le commentaire et proposer une ligne dans `REVIEW_RULES.md` |
+| Faire relever un piège récurrent du projet | Ajouter une règle dans `REVIEW_RULES.md` (via une MR) |
+
+## Lancer une revue depuis son poste
+
+PowerShell, depuis le dossier `ci` :
+
+```powershell
+$env:GITLAB_URL     = "https://gitlab.altair.recouv"
+$env:GITLAB_PROJECT = "adelaide-be/posdoc-ihm/posdoc-ihm-fe"
+$env:QWEN_API_BASE  = "https://api.iafactory.urssaf.recouv/productionstack/v1"
+$env:GITLAB_TOKEN   = Read-Host "Personal Access Token GitLab (scope api)"
+$env:QWEN_TOKEN     = Read-Host "Token IA Factory"
+$env:MR_IID         = "1431"
+
+py ai_review.py --dry-run --out revue.md
+```
+
+- `--dry-run` : rien n'est posté sur la MR.
+- `--out fichier.md` : la revue est écrite dans un fichier UTF-8.
+- `$env:DEBUG = "1"` : affiche aussi les remarques brutes de chaque lot (diagnostic).
+- Le token GitLab doit être un **Personal Access Token** (profil → Access tokens), scope `api`,
+  et votre compte doit avoir au moins le rôle **Reporter** sur le projet.
+
+Les fichiers `ci/debug-*.md`, `ci/revue*.md` et `ci/calib*.md` sont ignorés par Git.
+
+## Modifier les règles ou le script : toujours étalonner
+
+Avant de committer une modification de `ai_review.py` ou de `REVIEW_RULES.md` :
+
+```powershell
+py ai_review.py --diff-file calibration\calibration.diff --out calib.md
+```
+
+Comparer `calib.md` avec `calibration/ATTENDU.md` (7 vrais bugs, 6 pièges), sur 2 ou 3 exécutions.
+Objectif : au moins 5 bugs sur 7 trouvés, au plus 1 piège signalé.
+
+## Réglages (variables d'environnement)
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `QWEN_MODEL` | `qwen36-35b-a3b` | Modèle de l'IA Factory |
+| `REVIEW_EXPERTISE` | Angular, TypeScript, RxJS… | Domaine d'expertise du relecteur |
+| `MAX_BATCHES` | `15` | Au-delà, la MR n'est pas analysée |
+| `BATCH_CHARS` | `5000` | Taille d'un lot de diff |
+| `PARALLEL` | `3` | Lots analysés en parallèle |
+| `QUOTA_RESERVE` | `20` | Requêtes IA Factory laissées aux autres usages |
+| `SKIP_LABEL` | `no-ai-review` | Label qui désactive la revue |
+| `CA_BUNDLE` | — | Certificat PEM de l'AC interne (`ci/ca-interne.pem`, utilisé automatiquement par Jenkins) |
+
+La liste complète est en tête de `ai_review.py`.
+
+## Exploitation
+
+- **Quota IA Factory** : 200 requêtes par jour (à confirmer avec l'IA Factory). Une MR moyenne en consomme 4 à 6.
+  Le script s'arrête avant d'entamer la réserve (`QUOTA_RESERVE`).
+- **Suivi** : chaque build archive `ai-review-report.json` (statut, durée, tokens, nombre de remarques)
+  et l'affiche dans la description du build.
+- **Tokens à renouveler** : le Project Access Token GitLab expire (date fixée à sa création).
+  Prévoir un rappel avant l'échéance et le remplacer dans le credential Jenkins `GITLAB_AI_REVIEW_TOKEN`.
+
+## Dépannage
+
+| Symptôme | Cause probable | Solution |
+|---|---|---|
+| `Erreur HTTP 403` sur l'API GitLab | Token sans le bon rôle (Guest) ou sans le scope `api` | Token avec scope `api` et rôle Reporter minimum |
+| `Erreur HTTP 401` | Token expiré ou révoqué | Renouveler le token |
+| `Certificat TLS … non reconnu` / `CERTIFICATE_VERIFY_FAILED` | AC interne inconnue de l'image Python | Vérifier que `ci/ca-interne.pem` est présent et à jour (le régénérer avec `export-ca.ps1`) |
+| Stage « Revue IA » toujours ignoré | Le build ne vient pas d'un événement de MR | Vérifier le webhook GitLab (Merge request events) et le déclencheur du job |
+| Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
+| « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
