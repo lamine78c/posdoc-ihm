@@ -1,0 +1,133 @@
+--- /dev/null
++++ b/src/app/demo/commandes/commandes.component.ts
+@@ -0,0 +1,108 @@
++import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, ViewChild, inject } from '@angular/core';
++import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
++import { FormBuilder } from '@angular/forms';
++import { ActivatedRoute } from '@angular/router';
++import { MatDatepicker } from '@angular/material/datepicker';
++import { Apollo } from 'apollo-angular';
++import { GridApi } from 'ag-grid-community';
++import { interval } from 'rxjs';
++import { NoteService } from '@app/shared/services/note.service';
++import { ToastCategoryEnum } from '@app/shared/enums/toast-category.enum';
++import { CommandeApiService } from './commande-api.service';
++import { Commande, Statut } from './commande.model';
++
++@Component({
++  selector: 'app-commandes',
++  templateUrl: './commandes.component.html',
++  changeDetection: ChangeDetectionStrategy.OnPush,
++})
++export class CommandesComponent implements OnInit {
++  @ViewChild('dateFinPicker') dateFinPicker: MatDatepicker<Date>;
++
++  private readonly destroyRef = inject(DestroyRef);
++  private readonly fb = inject(FormBuilder);
++  private readonly apollo = inject(Apollo);
++  private readonly route = inject(ActivatedRoute);
++  private readonly noteService = inject(NoteService);
++  private readonly api = inject(CommandeApiService);
++
++  gridApi: GridApi;
++  commandes: Commande[] = [];
++  statuts: Statut[] = [];
++  sites: string[] = [];
++  resume = '';
++  dateBascule = new Date('2026-01-01');
++  form = this.fb.group({ dateDebut: [null], dateFin: [null] });
++
++  ngOnInit(): void {
++    this.route.paramMap.subscribe(params => this.chargerCommandes(params.get('client')));
++
++    interval(30000).subscribe(() => this.rafraichir());
++
++    this.form.controls.dateDebut.valueChanges
++      .pipe(takeUntilDestroyed(this.destroyRef))
++      .subscribe(debut => {
++        if (this.dateFinPicker) {
++          this.dateFinPicker.startAt = debut;
++        }
++      });
++  }
++
++  chargerCommandes(client: string): void {
++    this.api.rechercher(client).subscribe({
++      next: result => {
++        this.commandes = result.data.commandes;
++        this.resume = result.data?.commandes?.map(c => c.numero).join(', ');
++        this.sites = [...new Set(result.data?.sites?.map(s => s.code))];
++      },
++      error: error => {
++        this.noteService.show({
++          title: error.graphQLErrors[0].message,
++          classname: 'note-erreur',
++          category: ToastCategoryEnum.ERROR,
++        });
++      },
++    });
++  }
++
++  ajouterCommande(nouvelle: Commande): void {
++    this.commandes.push(nouvelle);
++  }
++
++  libelleStatut(code: string): string {
++    const libelle = this.statuts.find(s => s.code === code).libelle;
++    return libelle.toUpperCase();
++  }
++
++  estAncienneCommande(commande: Commande): boolean {
++    return new Date(commande.dateCreation) < this.dateBascule;
++  }
++
++  supprimer(selection: Commande[]): void {
++    this.apollo
++      .mutate<{ deleteCommandes: { ok: boolean; error: string } }>({
++        mutation: this.api.deleteMutation,
++        variables: { numeros: selection.map(c => c.numero) },
++      })
++      .subscribe({
++        next: result => {
++          this.gridApi.applyTransaction({ remove: selection });
++          this.noteService.show({
++            title: 'Commandes supprimées avec succès',
++            classname: 'note-confirmation',
++            category: ToastCategoryEnum.SUCCESS,
++          });
++          result.data?.deleteCommandes?.error &&
++            this.noteService.show({
++              title: result.data.deleteCommandes.error,
++              classname: 'note-erreur',
++              category: ToastCategoryEnum.ERROR,
++            });
++        },
++      });
++  }
++
++  private rafraichir(): void {
++    this.chargerCommandes(this.route.snapshot.paramMap.get('client'));
++  }
++}
+--- /dev/null
++++ b/src/app/demo/commandes/commandes.component.html
+@@ -0,0 +1,19 @@
++<form [formGroup]="form">
++  <mat-form-field>
++    <input matInput [matDatepicker]="dateDebutPicker" formControlName="dateDebut" />
++    <mat-datepicker #dateDebutPicker></mat-datepicker>
++  </mat-form-field>
++  <mat-form-field>
++    <input matInput [matDatepicker]="dateFinPicker" formControlName="dateFin" />
++    <mat-datepicker #dateFinPicker></mat-datepicker>
++  </mat-form-field>
++</form>
++
++<p class="resume">Commandes : {{ resume }}</p>
++
++@for (commande of commandes; track commande.numero) {
++  <div class="commande">
++    <span>{{ commande.numero }} - {{ libelleStatut(commande.statut) }}</span>
++    <div class="commentaire" [innerHTML]="commande.commentaire"></div>
++  </div>
++}
