@@ -3,7 +3,7 @@
 // Déclenché par le webhook GitLab du projet posdoc-ihm-be (événements de MR et commentaires "/revue-ia").
 // Ne compile rien, ne déploie rien : il appelle seulement l'API GitLab et l'IA Factory.
 //
-// L'outil vit dans le dépôt séparé agents-revus : le job est configuré sur CE dépôt (Pipeline script
+// L'outil vit dans le dépôt séparé ia-agent-revue : le job est configuré sur CE dépôt (Pipeline script
 // from SCM), et le script est exécuté depuis son checkout. Le code de la MR n'est jamais extrait :
 // le diff et le code autour sont lus par l'API GitLab. Une MR du projet ne peut donc pas modifier
 // le script, les règles ni ce Jenkinsfile.
@@ -11,8 +11,8 @@
 // ---------------------------------------------------------------------------
 // Paramètres propres à ce projet
 // ---------------------------------------------------------------------------
-// Dossier de l'agent dans le dépôt agents-revus (chemin relatif à la racine du dépôt Git)
-def TOOL_DIR = 'ia-agent-revue/agent-revu-java'
+// Dossier de l'agent dans le dépôt ia-agent-revue (chemin relatif à la racine du dépôt Git)
+def TOOL_DIR = 'agent-revu-java'
 // Projet GitLab dont les MR sont revues, et credential Jenkins (Secret text) de son token
 def GITLAB_PROJECT = 'adelaide-be/posdoc-ihm/posdoc-ihm-be'
 def GITLAB_CREDENTIALS_ID = 'GITLAB_AI_REVIEW_TOKEN_BACK'
@@ -57,12 +57,12 @@ pipeline {
           def headSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
           echo "Outil de revue : ${TOOL_DIR} au commit ${headSha} ; MR !${env.gitlabMergeRequestIid} (dernier commit ${env.gitlabMergeRequestLastCommit ?: 'inconnu'})"
           if (env.gitlabMergeRequestLastCommit && headSha == env.gitlabMergeRequestLastCommit) {
-            error("Le workspace contient le commit de la MR (${headSha}) au lieu du dépôt agents-revus. " +
+            error("Le workspace contient le commit de la MR (${headSha}) au lieu du dépôt ia-agent-revue. " +
                   "Le job doit être configuré sur le dépôt de l'outil (Pipeline script from SCM). Par sécurité, rien n'est exécuté.")
           }
           if (!fileExists("${TOOL_DIR}/ai_review.py")) {
             error("${TOOL_DIR}/ai_review.py introuvable dans le workspace : vérifier le dépôt et la branche du job, " +
-                  "et TOOL_DIR (chemin relatif à la racine du dépôt Git agents-revus).")
+                  "et TOOL_DIR (chemin relatif à la racine du dépôt Git ia-agent-revue).")
           }
           def caPath = "${TOOL_DIR}/${CA_FILE}"
 
