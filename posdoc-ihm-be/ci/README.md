@@ -23,6 +23,98 @@ le jeu d'étalonnage et le `Jenkinsfile.revue-ia` sont propres au back.
 | `export-ca.ps1` | Régénère `ca-interne.pem` (en cas de renouvellement de l'AC) |
 | `calibration/` | Le test d'étalonnage (diff Java avec bugs cachés + réponses attendues) |
 
+## Mise en place (une fois, avant le premier lancement)
+
+Toutes ces étapes sont nécessaires : tant qu'il en manque une, le job échoue (voir « Dépannage »).
+Valeurs propres à ce projet : projet GitLab `adelaide-be/posdoc-ihm/posdoc-ihm-be`, job Jenkins `posdoc-ihm-be-revue-ia`, credential `GITLAB_AI_REVIEW_TOKEN_BACK`.
+
+### 1. Fusionner le dossier `ci/` sur `develop`
+
+Le job n'exécute **que** le `ci/` de `origin/develop`, jamais celui d'une MR. Tant que `ci/` n'est pas sur
+`develop`, il s'arrête avec « ci/ai_review.py est absent de origin/develop ». Pour tester avant la fusion,
+mettre temporairement `def REF_BRANCH = '<nom de la branche>'` dans le `Jenkinsfile.revue-ia` de cette branche,
+et **remettre `'develop'` avant de fusionner**.
+
+### 2. GitLab : token du bot
+
+Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Settings* → *Access tokens* → *Add new token* :
+
+| Champ | Valeur |
+|---|---|
+| Nom | `revue-ia` (nom affiché comme auteur des commentaires) |
+| Rôle | `Reporter` |
+| Scope | `api` |
+| Expiration | une date explicite, **avec un rappel** avant l'échéance (voir « Exploitation ») |
+
+Un Project Access Token ne donne accès qu'à son projet : le token du front ne fonctionne pas pour le back, et inversement.
+
+### 3. GitLab : label
+
+Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Manage* → *Labels* → créer `no-ai-review` (désactive la revue sur une MR).
+
+### 4. Jenkins : credentials
+
+*Manage Jenkins* → *Credentials*, au niveau global ou dans le dossier du job (sinon le job ne les voit pas) :
+
+| ID (exact) | Type | Contenu |
+|---|---|---|
+| `GITLAB_AI_REVIEW_TOKEN_BACK` | Secret text | Le token GitLab de l'étape 2 |
+| `IAFACTORY_TOKEN` | Secret text | Le token IA Factory (partagé entre le front et le back : le créer une seule fois) |
+
+### 5. Jenkins : job `posdoc-ihm-be-revue-ia`
+
+*New Item* → *Pipeline*, nom `posdoc-ihm-be-revue-ia`.
+
+- **Build Triggers** → *Build when a change is pushed to GitLab* :
+  - cocher *Opened Merge Request Events* (et *Build only if new commits were pushed to Merge Request* si l'option existe) ;
+  - *Rebuild open Merge Requests* : `On push to source branch` ;
+  - cocher *Comments*, avec l'expression `(?s).*/revue-ia.*` ;
+  - ne pas cocher *Push Events* ;
+  - *Advanced* → *Secret token* → *Generate* : noter la valeur pour l'étape 6.
+- **Pipeline** → *Pipeline script from SCM* :
+  - SCM `Git`, URL du dépôt `adelaide-be/posdoc-ihm/posdoc-ihm-be`, credential de lecture du dépôt (celui des jobs de build, ex. `GITLAB_ID`) ;
+  - nom du remote : `origin` (valeur par défaut, utilisée par le Jenkinsfile) ; refspec par défaut ;
+  - *Branch Specifier* : `*/develop` ;
+  - *Script Path* : `ci/Jenkinsfile.revue-ia` ;
+  - cocher *Lightweight checkout*.
+
+Prérequis de l'agent Jenkins (label `docker`) : `git`, `tar` et Docker, accès à l'image `python:3.12-alpine`
+(ou à son équivalent du registry interne, à mettre dans `PYTHON_IMAGE`), flux directs vers `gitlab.altair.recouv`
+et `api.iafactory.urssaf.recouv`. Plugins : GitLab, Docker Pipeline, Credentials Binding ;
+Pipeline Utility Steps est facultatif (description du build).
+
+### 6. GitLab : webhook
+
+Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Settings* → *Webhooks* → *Add new webhook* :
+
+| Champ | Valeur |
+|---|---|
+| URL | `https://<jenkins>/project/<chemin du job>` (le chemin `/project/…`, **pas** `/job/…`), ex. `https://<jenkins>/project/posdoc-ihm-be-revue-ia` |
+| Secret token | La valeur générée à l'étape 5 |
+| Triggers | *Merge request events* et *Comments* cochés ; *Push events* décoché |
+
+Tester avec *Test* → *Merge request events* : un build doit démarrer dans Jenkins.
+
+### 7. `.gitignore` du projet
+
+```
+ci/debug-*.md
+ci/revue*.md
+ci/calib*.md
+ai-review-report.json
+```
+
+### 8. Vérifier le premier build
+
+Sur une MR de test (ou avec un commentaire `/revue-ia`), le log du build doit contenir :
+
+- `Obtained ci/Jenkinsfile.revue-ia from git <sha>`, où `<sha>` est un commit de `develop` (sinon le Jenkinsfile
+  vient de la MR : vérifier *Branch Specifier* et *Lightweight checkout*) ;
+- `Outil de revue : origin/develop (…)` ;
+- `Règles du projet chargées : …/.revue-ia/ci/REVIEW_RULES.md` ;
+- `Accès à l'IA Factory : OK` ;
+- puis un commentaire « 🤖 Revue IA » publié sur la MR par le compte `revue-ia`.
+
 ## Fonctionnement
 
 1. GitLab notifie Jenkins (webhook) à l'ouverture d'une MR, à chaque nouveau commit, ou sur un commentaire `/revue-ia`.
@@ -122,6 +214,7 @@ La liste complète est en tête de `ai_review.py`.
 | Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
 | « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
 | « ci/ai_review.py est absent de origin/develop » (ou `fatal: le chemin 'ci' ne correspond à aucun fichier`) | Le dossier `ci/` n'est pas encore sur `develop` : le job refuse d'exécuter celui de la MR | Fusionner la MR qui ajoute `ci/` sur `develop` (relue par un humain), puis relancer avec `/revue-ia` |
+| `Could not find credentials entry with ID '…'` | Credential Jenkins absent, mal nommé, ou dans un dossier que le job ne voit pas | Créer le credential avec l'ID exact (voir « Mise en place », étape 4) |
 | `fatal: Needed a single revision` sur `origin/develop` | La branche de référence n'est pas récupérée par le checkout du job | Dans la configuration Git du job : remote nommé `origin` et refspec qui inclut `develop` (par défaut `+refs/heads/*:refs/remotes/origin/*`) |
 | Le log « Obtained ci/Jenkinsfile.revue-ia from … » ne montre pas le commit de `develop` | Le Jenkinsfile est lu depuis le commit de la MR | Cocher « Lightweight checkout » dans le job, et vérifier que la branche est `*/develop` |
 | Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre `ci/` à jour sur `develop` |
