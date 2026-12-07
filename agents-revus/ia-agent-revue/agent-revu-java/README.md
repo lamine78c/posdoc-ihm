@@ -7,8 +7,8 @@ Il s'appuie sur l'**IA Factory** (modèle Qwen hébergé en interne) : **le code
 avec les problèmes repérés, classés par sévérité. **C'est une aide à la revue, pas un verdict** :
 le relecteur humain reste seul juge, et la revue ne bloque jamais le merge.
 
-Le script `ai_review.py` est le même que celui du front (`posdoc-ihm-fe/ci/ai_review.py`) :
-toute évolution doit être reportée à l'identique dans les deux dépôts. Les fichiers `.java`
+Le script `ai_review.py` est le même que celui du front (`../agent-revue-angular/ai_review.py`) :
+toute évolution doit être reportée à l'identique dans les deux dossiers. Les fichiers `.java`
 reçoivent des consignes et des motifs pré-détectés propres à Java ; seuls `REVIEW_RULES.md`,
 le jeu d'étalonnage et le `Jenkinsfile.revue-ia` sont propres au back.
 
@@ -26,14 +26,16 @@ le jeu d'étalonnage et le `Jenkinsfile.revue-ia` sont propres au back.
 ## Mise en place (une fois, avant le premier lancement)
 
 Toutes ces étapes sont nécessaires : tant qu'il en manque une, le job échoue (voir « Dépannage »).
-Valeurs propres à ce projet : projet GitLab `adelaide-be/posdoc-ihm/posdoc-ihm-be`, job Jenkins `posdoc-ihm-be-revue-ia`, credential `GITLAB_AI_REVIEW_TOKEN_BACK`.
+Valeurs propres à ce projet : projet GitLab revu `adelaide-be/posdoc-ihm/posdoc-ihm-be`, dossier de l'agent `ia-agent-revue/agent-revu-java` dans le dépôt
+`agents-revus`, job Jenkins `posdoc-ihm-be-revue-ia`, credential `GITLAB_AI_REVIEW_TOKEN_BACK`.
 
-### 1. Fusionner le dossier `ci/` sur `develop`
+### 1. Dépôt de l'outil `agents-revus`
 
-Le job n'exécute **que** le `ci/` de `origin/develop`, jamais celui d'une MR. Tant que `ci/` n'est pas sur
-`develop`, il s'arrête avec « ci/ai_review.py est absent de origin/develop ». Pour tester avant la fusion,
-mettre temporairement `def REF_BRANCH = '<nom de la branche>'` dans le `Jenkinsfile.revue-ia` de cette branche,
-et **remettre `'develop'` avant de fusionner**.
+L'outil vit dans le dépôt GitLab séparé `agents-revus`, dossier `ia-agent-revue/agent-revu-java`. Le job Jenkins est configuré sur
+**ce dépôt** : il n'extrait jamais le code de la MR (le diff et le code autour sont lus par l'API GitLab).
+Une MR de `adelaide-be/posdoc-ihm/posdoc-ihm-be` ne peut donc modifier ni le script, ni les règles, ni le Jenkinsfile.
+Toute évolution de l'outil passe par une MR relue sur `agents-revus`, puis par la branche suivie par le job
+(étape 5). Pour tester une autre branche de l'outil, changer temporairement le *Branch Specifier* du job.
 
 ### 2. GitLab : token du bot
 
@@ -60,6 +62,7 @@ Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Manage* → *Labels* → cré
 |---|---|---|
 | `GITLAB_AI_REVIEW_TOKEN_BACK` | Secret text | Le token GitLab de l'étape 2 |
 | `IAFACTORY_TOKEN` | Secret text | Le token IA Factory (partagé entre le front et le back : le créer une seule fois) |
+| (existant, ex. `GITLAB_ID`) | Username with password | Lecture du dépôt `agents-revus`, pour le checkout du job |
 
 ### 5. Jenkins : job `posdoc-ihm-be-revue-ia`
 
@@ -72,20 +75,23 @@ Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Manage* → *Labels* → cré
   - ne pas cocher *Push Events* ;
   - *Advanced* → *Secret token* → *Generate* : noter la valeur pour l'étape 6.
 - **Pipeline** → *Pipeline script from SCM* :
-  - SCM `Git`, URL du dépôt `adelaide-be/posdoc-ihm/posdoc-ihm-be`, credential de lecture du dépôt (celui des jobs de build, ex. `GITLAB_ID`) ;
-  - nom du remote : `origin` (valeur par défaut, utilisée par le Jenkinsfile) ; refspec par défaut ;
-  - *Branch Specifier* : `*/develop` ;
-  - *Script Path* : `ci/Jenkinsfile.revue-ia` ;
+  - SCM `Git`, URL du dépôt **`agents-revus`** (pas celle de `adelaide-be/posdoc-ihm/posdoc-ihm-be`), credential de lecture de l'étape 4 ;
+  - *Branch Specifier* : la branche de référence de l'outil, ex. `*/develop` ;
+  - *Script Path* : `ia-agent-revue/agent-revu-java/Jenkinsfile.revue-ia` (chemin depuis la racine du dépôt Git `agents-revus` ;
+    si la racine du dépôt est `ia-agent-revue`, retirer ce préfixe ici et dans `TOOL_DIR` du Jenkinsfile) ;
   - cocher *Lightweight checkout*.
 
-Prérequis de l'agent Jenkins (label `docker`) : `git`, `tar` et Docker, accès à l'image `python:3.12-alpine`
+Le webhook vient du projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` alors que le job extrait `agents-revus` : c'est voulu. Le commit de la MR
+n'appartient pas à ce dépôt et n'est pas extrait ; le Jenkinsfile le vérifie et s'arrête si c'était le cas.
+
+Prérequis de l'agent Jenkins (label `docker`) : `git` et Docker, accès à l'image `python:3.12-alpine`
 (ou à son équivalent du registry interne, à mettre dans `PYTHON_IMAGE`), flux directs vers `gitlab.altair.recouv`
 et `api.iafactory.urssaf.recouv`. Plugins : GitLab, Docker Pipeline, Credentials Binding ;
 Pipeline Utility Steps est facultatif (description du build).
 
 ### 6. GitLab : webhook
 
-Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Settings* → *Webhooks* → *Add new webhook* :
+Projet **`adelaide-be/posdoc-ihm/posdoc-ihm-be`** (le projet revu, pas `agents-revus`) → *Settings* → *Webhooks* → *Add new webhook* :
 
 | Champ | Valeur |
 |---|---|
@@ -95,30 +101,33 @@ Projet `adelaide-be/posdoc-ihm/posdoc-ihm-be` → *Settings* → *Webhooks* → 
 
 Tester avec *Test* → *Merge request events* : un build doit démarrer dans Jenkins.
 
-### 7. `.gitignore` du projet
+### 7. `.gitignore` du dépôt `agents-revus`
+
+À la racine du dépôt (sorties des lancements sur poste) :
 
 ```
-ci/debug-*.md
-ci/revue*.md
-ci/calib*.md
+**/debug-*.md
+**/revue*.md
+**/calib*.md
+!**/calibration/*.md
 ai-review-report.json
+__pycache__/
 ```
 
 ### 8. Vérifier le premier build
 
 Sur une MR de test (ou avec un commentaire `/revue-ia`), le log du build doit contenir :
 
-- `Obtained ci/Jenkinsfile.revue-ia from git <sha>`, où `<sha>` est un commit de `develop` (sinon le Jenkinsfile
-  vient de la MR : vérifier *Branch Specifier* et *Lightweight checkout*) ;
-- `Outil de revue : origin/develop (…)` ;
-- `Règles du projet chargées : …/.revue-ia/ci/REVIEW_RULES.md` ;
+- `Obtained ia-agent-revue/agent-revu-java/Jenkinsfile.revue-ia from git <sha>`, où `<sha>` est un commit de `agents-revus` ;
+- `Outil de revue : ia-agent-revue/agent-revu-java au commit <sha> ; MR !<n> (dernier commit <sha2>)`, avec deux commits **différents** ;
+- `Règles du projet chargées : ia-agent-revue/agent-revu-java/REVIEW_RULES.md` ;
 - `Accès à l'IA Factory : OK` ;
 - puis un commentaire « 🤖 Revue IA » publié sur la MR par le compte `revue-ia`.
 
 ## Fonctionnement
 
 1. GitLab notifie Jenkins (webhook) à l'ouverture d'une MR, à chaque nouveau commit, ou sur un commentaire `/revue-ia`.
-2. Le job `posdoc-ihm-be-revue-ia` lance `ai_review.py`. Le script, les règles et le certificat sont **toujours extraits de `origin/develop`** (dans `.revue-ia/`), jamais du commit de la MR : le plugin GitLab impose ce commit au checkout, et une MR pourrait sinon modifier le script pour lire les tokens du job. Le log du build affiche les deux commits (« Outil de revue : origin/develop (…) ; commit extrait … »).
+2. Le job `posdoc-ihm-be-revue-ia` est configuré sur le dépôt `agents-revus` : il extrait ce dépôt (jamais le code de la MR) et lance `ia-agent-revue/agent-revu-java/ai_review.py`. Une MR de `adelaide-be/posdoc-ihm/posdoc-ihm-be` ne peut donc modifier ni le script, ni les règles, ni le Jenkinsfile. Le log du build affiche le commit de l'outil et le dernier commit de la MR (« Outil de revue : ia-agent-revue/agent-revu-java au commit … ; MR !… »).
 3. Le script récupère le diff de la MR et le code autour via l'API GitLab, le découpe en lots, les fait analyser par l'IA Factory, consolide le résultat et poste un commentaire unique sur la MR.
 
 Le script ne fait rien dans ces cas : MR en draft, MR fermée ou fusionnée, label `no-ai-review`,
@@ -139,19 +148,18 @@ prend le `REVIEW_RULES.md` situé à côté de lui, quel que soit le dossier cou
 
 ## Lancer une revue depuis son poste
 
-PowerShell, depuis la racine du dépôt `posdoc-ihm-be` :
+PowerShell, depuis le dossier `ia-agent-revue/agent-revu-java` du dépôt `agents-revus` :
 
 ```powershell
 $env:GITLAB_URL       = "https://gitlab.altair.recouv"
 $env:GITLAB_PROJECT   = "adelaide-be/posdoc-ihm/posdoc-ihm-be"
 $env:QWEN_API_BASE    = "https://api.iafactory.urssaf.recouv/productionstack/v1"
-$env:REVIEW_RULES     = "ci\REVIEW_RULES.md"
 $env:REVIEW_EXPERTISE = "Java 11, Spring Boot 2.7, Spring Data JPA/Hibernate 5.6, GraphQL Java Kickstart (graphql-java-tools), MapStruct, Lombok et PostgreSQL"
 $env:GITLAB_TOKEN     = Read-Host "Personal Access Token GitLab (scope api)"
 $env:QWEN_TOKEN       = Read-Host "Token IA Factory"
 $env:MR_IID           = "123"
 
-py ci\ai_review.py --dry-run --out ci\revue-123.md
+py ai_review.py --dry-run --out revue-123.md
 ```
 
 - `--dry-run` : rien n'est posté sur la MR.
@@ -160,21 +168,21 @@ py ci\ai_review.py --dry-run --out ci\revue-123.md
 - Le token GitLab doit être un **Personal Access Token** (profil → Access tokens), scope `api`,
   et votre compte doit avoir au moins le rôle **Reporter** sur le projet.
 
-Les fichiers `ci/debug-*.md`, `ci/revue*.md`, `ci/calib*.md` et `ai-review-report.json` sont ignorés par Git.
+Les fichiers `debug-*.md`, `revue*.md`, `calib*.md` et `ai-review-report.json` sont ignorés par le `.gitignore` du dépôt `agents-revus`.
 
 ## Modifier les règles ou le script : toujours étalonner
 
 Avant de committer une modification de `ai_review.py` ou de `REVIEW_RULES.md` (mêmes variables
-`QWEN_*`, `REVIEW_RULES` et `REVIEW_EXPERTISE` que ci-dessus ; GitLab n'est pas utilisé) :
+`QWEN_*` et `REVIEW_EXPERTISE` que ci-dessus ; GitLab n'est pas utilisé) :
 
 ```powershell
-py ci\ai_review.py --diff-file ci\calibration\calibration.diff --out ci\calib-1.md
+py ai_review.py --diff-file calibration\calibration.diff --out calib-1.md
 ```
 
 Comparer `calib-1.md` avec `calibration/ATTENDU.md` (7 vrais bugs, 6 pièges), sur 2 ou 3 exécutions.
 Objectif : au moins 5 bugs sur 7 trouvés, au plus 1 piège signalé.
 Une modification de `ai_review.py` doit aussi être étalonnée sur le front
-(`posdoc-ihm-fe/ci/calibration`), puisque le script est partagé.
+(`../agent-revue-angular/calibration`), puisque le script est partagé.
 
 ## Réglages (variables d'environnement)
 
@@ -188,7 +196,7 @@ Une modification de `ai_review.py` doit aussi être étalonnée sur le front
 | `PARALLEL` | `3` | Lots analysés en parallèle |
 | `QUOTA_RESERVE` | `20` | Requêtes IA Factory laissées aux autres usages |
 | `SKIP_LABEL` | `no-ai-review` | Label qui désactive la revue |
-| `CA_BUNDLE` | — | Certificat PEM de l'AC interne (`ci/ca-interne.pem`, utilisé automatiquement par Jenkins) |
+| `CA_BUNDLE` | — | Certificat PEM de l'AC interne (`ca-interne.pem` du dossier de l'agent, utilisé automatiquement par Jenkins) |
 
 La liste complète est en tête de `ai_review.py`.
 
@@ -208,13 +216,12 @@ La liste complète est en tête de `ai_review.py`.
 | `Erreur HTTP 403` sur l'API GitLab | Token sans le bon rôle (Guest) ou sans le scope `api` | Token avec scope `api` et rôle Reporter minimum |
 | `Erreur HTTP 401` | Token expiré ou révoqué | Renouveler le token |
 | `Erreur HTTP 404` sur le projet | `GITLAB_PROJECT` incorrect | Vérifier le chemin du projet dans GitLab (ou utiliser son id numérique) |
-| `Certificat TLS … non reconnu` / `CERTIFICATE_VERIFY_FAILED` | AC interne inconnue de l'image Python | Vérifier que `ci/ca-interne.pem` est présent et à jour (le régénérer avec `export-ca.ps1`) |
+| `Certificat TLS … non reconnu` / `CERTIFICATE_VERIFY_FAILED` | AC interne inconnue de l'image Python | Vérifier que `ca-interne.pem` est présent dans le dossier de l'agent et à jour (le régénérer avec `export-ca.ps1`) |
 | « fichier de règles introuvable » dans les logs | `REVIEW_RULES` pointe vers un mauvais chemin | Donner un chemin relatif au dossier courant, ou ne pas définir la variable |
 | Stage « Revue IA » toujours ignoré | Le build ne vient pas d'un événement de MR | Vérifier le webhook GitLab (Merge request events) et le déclencheur du job |
 | Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
 | « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
-| « ci/ai_review.py est absent de origin/develop » (ou `fatal: le chemin 'ci' ne correspond à aucun fichier`) | Le dossier `ci/` n'est pas encore sur `develop` : le job refuse d'exécuter celui de la MR | Fusionner la MR qui ajoute `ci/` sur `develop` (relue par un humain), puis relancer avec `/revue-ia` |
+| « Le workspace contient le commit de la MR » | Le job est configuré sur le dépôt du projet au lieu de `agents-revus` | *Pipeline script from SCM* : URL du dépôt `agents-revus` (Mise en place, étape 5) |
+| « …/ai_review.py introuvable dans le workspace » | Mauvaise branche du job, ou `TOOL_DIR` ne correspond pas à la racine du dépôt Git | Vérifier le *Branch Specifier*, puis `TOOL_DIR` dans le Jenkinsfile et le *Script Path* (Mise en place, étape 5) |
 | `Could not find credentials entry with ID '…'` | Credential Jenkins absent, mal nommé, ou dans un dossier que le job ne voit pas | Créer le credential avec l'ID exact (voir « Mise en place », étape 4) |
-| `fatal: Needed a single revision` sur `origin/develop` | La branche de référence n'est pas récupérée par le checkout du job | Dans la configuration Git du job : remote nommé `origin` et refspec qui inclut `develop` (par défaut `+refs/heads/*:refs/remotes/origin/*`) |
-| Le log « Obtained ci/Jenkinsfile.revue-ia from … » ne montre pas le commit de `develop` | Le Jenkinsfile est lu depuis le commit de la MR | Cocher « Lightweight checkout » dans le job, et vérifier que la branche est `*/develop` |
-| Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre `ci/` à jour sur `develop` |
+| Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre à jour le dépôt `agents-revus` sur la branche suivie par le job |

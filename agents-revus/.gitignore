@@ -1,0 +1,7 @@
+# Sorties locales de la revue IA (dry-run, debug, étalonnage) et cache Python
+**/debug-*.md
+**/revue*.md
+**/calib*.md
+!**/calibration/*.md
+ai-review-report.json
+__pycache__/

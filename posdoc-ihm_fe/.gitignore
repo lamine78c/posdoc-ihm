@@ -44,10 +44,3 @@ package-lock.json
 
 temporary
 /src/app/fullstack-components_old
-
-# Revue IA : sorties locales (dry-run, debug, étalonnage)
-/ci/debug-*.md
-/ci/revue*.md
-/ci/calib*.md
-/ai-review-report.json
-__pycache__/

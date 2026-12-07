@@ -260,7 +260,7 @@ def cert_error_message(url, e):
     return (f"Certificat TLS de {host} non reconnu : {e}\n"
             "L'autorité de certification interne n'est pas connue de cet environnement Python.\n"
             "Fournir son certificat (format PEM) via la variable CA_BUNDLE "
-            "(ex. CA_BUNDLE=ci/ca-interne.pem, fichier produit par export-ca.ps1).")
+            "(ex. CA_BUNDLE=ca-interne.pem, dans le dossier de l'agent, fichier produit par export-ca.ps1).")
 
 
 def preflight(api_base):
