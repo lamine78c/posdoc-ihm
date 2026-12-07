@@ -54,6 +54,10 @@ pipeline {
                           script: "git rev-parse --verify 'refs/remotes/origin/${REF_BRANCH}^{commit}'").trim()
           def headSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
           echo "Outil de revue : origin/${REF_BRANCH} (${refSha}) ; commit extrait dans le workspace : ${headSha}"
+          if (sh(returnStatus: true, script: "git cat-file -e '${refSha}:ci/ai_review.py'") != 0) {
+            error("ci/ai_review.py est absent de origin/${REF_BRANCH} (${refSha}). Fusionner d'abord le dossier ci/ " +
+                  "sur ${REF_BRANCH} : par sécurité, le script du commit de la MR n'est jamais exécuté.")
+          }
           sh "rm -rf '${TOOL_DIR}' && mkdir '${TOOL_DIR}' && git archive '${refSha}' ci | tar -x -C '${TOOL_DIR}'"
           def caPath = "${TOOL_DIR}/${CA_FILE}"
 

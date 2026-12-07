@@ -121,6 +121,7 @@ La liste complète est en tête de `ai_review.py`.
 | Stage « Revue IA » toujours ignoré | Le build ne vient pas d'un événement de MR | Vérifier le webhook GitLab (Merge request events) et le déclencheur du job |
 | Commentaire « quota presque épuisé » | Quota IA Factory du jour atteint | Attendre le lendemain, ou baisser `MAX_BATCHES` |
 | « réflexion trop longue » dans les logs | Lot trop dense pour le modèle | Normal ponctuellement (redécoupage automatique) ; sinon baisser `BATCH_CHARS` |
+| « ci/ai_review.py est absent de origin/develop » (ou `fatal: le chemin 'ci' ne correspond à aucun fichier`) | Le dossier `ci/` n'est pas encore sur `develop` : le job refuse d'exécuter celui de la MR | Fusionner la MR qui ajoute `ci/` sur `develop` (relue par un humain), puis relancer avec `/revue-ia` |
 | `fatal: Needed a single revision` sur `origin/develop` | La branche de référence n'est pas récupérée par le checkout du job | Dans la configuration Git du job : remote nommé `origin` et refspec qui inclut `develop` (par défaut `+refs/heads/*:refs/remotes/origin/*`) |
 | Le log « Obtained ci/Jenkinsfile.revue-ia from … » ne montre pas le commit de `develop` | Le Jenkinsfile est lu depuis le commit de la MR | Cocher « Lightweight checkout » dans le job, et vérifier que la branche est `*/develop` |
 | Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre `ci/` à jour sur `develop` |
