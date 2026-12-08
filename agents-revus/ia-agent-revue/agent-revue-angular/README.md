@@ -57,7 +57,7 @@ Projet `adelaide-be/posdoc-ihm/posdoc-ihm-fe` → *Manage* → *Labels* → cré
 |---|---|---|
 | `GITLAB_AI_REVIEW_TOKEN` | Secret text | Le token GitLab de l'étape 2 |
 | `IAFACTORY_TOKEN` | Secret text | Le token IA Factory (partagé entre le front et le back : le créer une seule fois) |
-| (existant, ex. `GITLAB_ID`) | Username with password | Lecture du dépôt `ia-agent-revue`, pour le checkout du job |
+| (existant, ex. `GITLAB_ID`) | Username with password | Lecture du dépôt `ia-agent-revue`, pour le checkout du job : un compte **GitLab** membre de `adelaide-be/ia-agent-revue` (rôle Reporter au moins). Pas un credential Nexus ou autre. À défaut, créer sur `ia-agent-revue` un *Project Access Token* (rôle Reporter, scope `read_repository`) et le saisir ici : utilisateur quelconque non vide, mot de passe = le token |
 
 ### 5. Jenkins : job `posdoc-ihm-fe-revue-ia`
 
@@ -211,4 +211,6 @@ La liste complète est en tête de `ai_review.py`.
 | « Le workspace contient le commit de la MR » | Le job est configuré sur le dépôt du projet au lieu de `ia-agent-revue` | *Pipeline script from SCM* : URL du dépôt `ia-agent-revue` (Mise en place, étape 5) |
 | « …/ai_review.py introuvable dans le workspace » | Mauvaise branche du job, ou `TOOL_DIR` ne correspond pas à la racine du dépôt Git | Vérifier le *Branch Specifier*, puis `TOOL_DIR` dans le Jenkinsfile et le *Script Path* (Mise en place, étape 5) |
 | `Could not find credentials entry with ID '…'` | Credential Jenkins absent, mal nommé, ou dans un dossier que le job ne voit pas | Créer le credential avec l'ID exact (voir « Mise en place », étape 4) |
+| « Declarative: Checkout SCM » en échec, `HTTP Basic: Access denied` / `Échec d'authentification pour '…/ia-agent-revue.git/'` | Le credential du *Pipeline script from SCM* ne donne pas accès au dépôt `ia-agent-revue` (credential d'un autre outil, ex. Nexus, ou compte non membre) | Choisir dans le job un credential GitLab avec lecture sur `ia-agent-revue` (Mise en place, étape 4) ; vérifier avec `git ls-remote <url>` et ce compte |
+| `MissingContextVariableException: Required context class hudson.FilePath is missing` dans *Post Actions* | Ancien Jenkinsfile (bloc `post` au niveau du pipeline) après un échec de checkout : ce n'est qu'une conséquence | Corriger d'abord l'erreur de checkout ; le Jenkinsfile actuel place le `post` dans le stage |
 | Une réponse qui cite la revue IA, ou un second commentaire de revue | Versions antérieures du script | Le script ne retient que les commentaires du compte du token et relit la MR juste avant de publier : mettre à jour le dépôt `ia-agent-revue` sur la branche suivie par le job |

@@ -103,23 +103,24 @@ pipeline {
           }
         }
       }
-    }
-  }
-
-  post {
-    always {
-      // Rapport JSON (statut, durée, tokens, nombre de remarques) pour suivre l'outil dans le temps
-      archiveArtifacts artifacts: 'ai-review-report.json', allowEmptyArchive: true
-      script {
-        // readJSON vient du plugin "Pipeline Utility Steps" : s'il manque, on ne fait pas échouer le build
-        try {
-          if (fileExists('ai-review-report.json')) {
-            def r = readJSON file: 'ai-review-report.json'
-            def f = r.findings ? " (🔴${r.findings.bloquant} 🟠${r.findings.important} 🟡${r.findings.mineur})" : ''
-            currentBuild.description = "MR !${r.mr} : ${r.status}${f}"
+      // Dans le stage, donc sur le nœud : si l'extraction du dépôt échoue, ce bloc ne tourne pas
+      // (au niveau pipeline, archiveArtifacts plantait alors avec « hudson.FilePath is missing »).
+      post {
+        always {
+          // Rapport JSON (statut, durée, tokens, nombre de remarques) pour suivre l'outil dans le temps
+          archiveArtifacts artifacts: 'ai-review-report.json', allowEmptyArchive: true
+          script {
+            // readJSON vient du plugin "Pipeline Utility Steps" : s'il manque, on ne fait pas échouer le build
+            try {
+              if (fileExists('ai-review-report.json')) {
+                def r = readJSON file: 'ai-review-report.json'
+                def f = r.findings ? " (🔴${r.findings.bloquant} 🟠${r.findings.important} 🟡${r.findings.mineur})" : ''
+                currentBuild.description = "MR !${r.mr} : ${r.status}${f}"
+              }
+            } catch (err) {
+              echo "Description du build non mise à jour : ${err.message}"
+            }
           }
-        } catch (err) {
-          echo "Description du build non mise à jour : ${err.message}"
         }
       }
     }
