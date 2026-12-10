@@ -316,4 +316,188 @@ describe('GenerateFileService', () => {
       expect(() => service.formatBooleanData(data, columnDefs)).not.toThrow();
     });
   });
+
+  describe('PDF du bilan (base64)', () => {
+    // "%PDF-1.4" encodé en base64 (8 octets)
+    const PDF_BASE64 = 'JVBERi0xLjQ=';
+    const BLOB_URL = 'blob:http://localhost/fake-pdf';
+
+    let saveAsSpy: jasmine.Spy;
+    let windowOpenSpy: jasmine.Spy;
+
+    const createFakeWindow = (closed = false): any => ({
+      closed,
+      close: jasmine.createSpy('close'),
+      location: { href: '' },
+      document: document.implementation.createHTMLDocument(''),
+    });
+
+    beforeEach(() => {
+      saveAsSpy = spyOn(FileSaver, 'saveAs');
+      windowOpenSpy = spyOn(window, 'open');
+      spyOn(URL, 'createObjectURL').and.returnValue(BLOB_URL);
+      spyOn(console, 'error');
+    });
+
+    describe('openPendingPdfWindow', () => {
+      it("doit ouvrir un onglet vide avec un message d'attente", () => {
+        const fakeWindow = createFakeWindow();
+        windowOpenSpy.and.returnValue(fakeWindow);
+
+        const result = service.openPendingPdfWindow();
+
+        expect(windowOpenSpy).toHaveBeenCalledWith('', '_blank');
+        expect(result).toBe(fakeWindow);
+        expect(fakeWindow.document.title).toBe('PDF en cours de génération');
+        expect(fakeWindow.document.body.textContent).toBe('Génération du PDF en cours, veuillez patienter…');
+      });
+
+      it('doit afficher le message personnalisé', () => {
+        const fakeWindow = createFakeWindow();
+        windowOpenSpy.and.returnValue(fakeWindow);
+
+        service.openPendingPdfWindow('Patientez');
+
+        expect(fakeWindow.document.body.textContent).toBe('Patientez');
+      });
+
+      it("doit retourner null si le navigateur bloque l'ouverture", () => {
+        windowOpenSpy.and.returnValue(null);
+
+        expect(service.openPendingPdfWindow()).toBeNull();
+      });
+
+      it("doit retourner l'onglet même si son document n'est pas accessible", () => {
+        const fakeWindow = { closed: false, close: jasmine.createSpy('close'), location: { href: '' } } as any;
+        windowOpenSpy.and.returnValue(fakeWindow);
+
+        expect(service.openPendingPdfWindow()).toBe(fakeWindow);
+      });
+    });
+
+    describe('closePendingPdfWindow', () => {
+      it("doit fermer l'onglet d'attente ouvert", () => {
+        const fakeWindow = createFakeWindow();
+
+        service.closePendingPdfWindow(fakeWindow);
+
+        expect(fakeWindow.close).toHaveBeenCalled();
+      });
+
+      it("ne doit rien faire si l'onglet est déjà fermé", () => {
+        const fakeWindow = createFakeWindow(true);
+
+        service.closePendingPdfWindow(fakeWindow);
+
+        expect(fakeWindow.close).not.toHaveBeenCalled();
+      });
+
+      it("ne doit pas planter sans onglet", () => {
+        expect(() => service.closePendingPdfWindow(null)).not.toThrow();
+        expect(() => service.closePendingPdfWindow(undefined)).not.toThrow();
+      });
+    });
+
+    describe('downloadPdfFromBase64', () => {
+      it("doit télécharger le PDF et l'afficher dans l'onglet d'attente", () => {
+        const fakeWindow = createFakeWindow();
+
+        const result = service.downloadPdfFromBase64(PDF_BASE64, 'bilan.pdf', fakeWindow);
+
+        expect(result).toBeTrue();
+        expect(saveAsSpy).toHaveBeenCalledWith(jasmine.any(Blob), 'bilan.pdf');
+        const blob: Blob = saveAsSpy.calls.mostRecent().args[0];
+        expect(blob.type).toBe('application/pdf');
+        expect(blob.size).toBe(8);
+        expect(fakeWindow.location.href).toBe(BLOB_URL);
+        expect(windowOpenSpy).not.toHaveBeenCalled();
+      });
+
+      it('doit décoder correctement le contenu du PDF en ignorant les espaces', async () => {
+        service.downloadPdfFromBase64(' JVBE\nRi0x\r\nLjQ= ', 'bilan.pdf', createFakeWindow());
+
+        const blob: Blob = saveAsSpy.calls.mostRecent().args[0];
+        expect(await blob.text()).toBe('%PDF-1.4');
+      });
+
+      it('doit décoder un gros PDF réparti sur plusieurs blocs', async () => {
+        // > 4 Mo de base64 pour forcer le découpage en plusieurs blocs
+        const size = 3 * 1024 * 1024 + 7;
+        const bytes = new Uint8Array(size);
+        for (let i = 0; i < size; i++) {
+          bytes[i] = i % 256;
+        }
+        let binary = '';
+        for (let i = 0; i < size; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+
+        service.downloadPdfFromBase64(btoa(binary), 'gros-bilan.pdf', createFakeWindow());
+
+        const blob: Blob = saveAsSpy.calls.mostRecent().args[0];
+        expect(blob.size).toBe(size);
+        const decoded = new Uint8Array(await blob.arrayBuffer());
+        expect(decoded[0]).toBe(0);
+        expect(decoded[4 * 1024 * 1024 * 0.75]).toBe((4 * 1024 * 1024 * 0.75) % 256);
+        expect(decoded[size - 1]).toBe((size - 1) % 256);
+      });
+
+      it("doit ouvrir un nouvel onglet en l'absence d'onglet d'attente", () => {
+        windowOpenSpy.and.returnValue(createFakeWindow());
+
+        const result = service.downloadPdfFromBase64(PDF_BASE64, 'bilan.pdf');
+
+        expect(result).toBeTrue();
+        expect(windowOpenSpy).toHaveBeenCalledWith(BLOB_URL, '_blank');
+      });
+
+      it("doit ouvrir un nouvel onglet si l'onglet d'attente a été fermé par l'utilisateur", () => {
+        const closedWindow = createFakeWindow(true);
+        windowOpenSpy.and.returnValue(createFakeWindow());
+
+        const result = service.downloadPdfFromBase64(PDF_BASE64, 'bilan.pdf', closedWindow);
+
+        expect(result).toBeTrue();
+        expect(closedWindow.location.href).toBe('');
+        expect(windowOpenSpy).toHaveBeenCalledWith(BLOB_URL, '_blank');
+      });
+
+      it("doit retourner false si l'ouverture est bloquée, tout en téléchargeant le PDF", () => {
+        windowOpenSpy.and.returnValue(null);
+
+        const result = service.downloadPdfFromBase64(PDF_BASE64, 'bilan.pdf', null);
+
+        expect(result).toBeFalse();
+        expect(saveAsSpy).toHaveBeenCalled();
+      });
+
+      it("doit utiliser le nom de fichier par défaut", () => {
+        service.downloadPdfFromBase64(PDF_BASE64, undefined, createFakeWindow());
+
+        expect(saveAsSpy).toHaveBeenCalledWith(jasmine.any(Blob), 'document.pdf');
+      });
+
+      it("doit fermer l'onglet d'attente et retourner false sans PDF", () => {
+        const fakeWindow = createFakeWindow();
+
+        const result = service.downloadPdfFromBase64('', 'bilan.pdf', fakeWindow);
+
+        expect(result).toBeFalse();
+        expect(saveAsSpy).not.toHaveBeenCalled();
+        expect(fakeWindow.close).toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith('Aucun PDF base64 fourni');
+      });
+
+      it("doit fermer l'onglet d'attente et retourner false si le base64 est invalide", () => {
+        const fakeWindow = createFakeWindow();
+
+        const result = service.downloadPdfFromBase64('@@pas-du-base64@@', 'bilan.pdf', fakeWindow);
+
+        expect(result).toBeFalse();
+        expect(saveAsSpy).not.toHaveBeenCalled();
+        expect(fakeWindow.close).toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith('Erreur lors du traitement du PDF base64:', jasmine.anything());
+      });
+    });
+  });
 });
