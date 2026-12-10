@@ -394,34 +394,92 @@ export class GenerateFileService {
   }
 
   /**
+   * Ouvre immédiatement un onglet d'attente qui recevra un PDF plus tard.
+   *
+   * Les navigateurs n'autorisent window.open() que pendant quelques secondes après
+   * une action de l'utilisateur (clic). Quand le PDF arrive au retour d'un appel
+   * serveur long (gros bilan), ce délai est dépassé et l'ouverture est bloquée
+   * comme pop-up. Il faut donc appeler cette méthode de manière synchrone dans le
+   * traitement du clic, AVANT l'appel serveur, puis passer l'onglet obtenu à
+   * downloadPdfFromBase64.
+   *
+   * @returns l'onglet ouvert, ou null si le navigateur l'a quand même bloqué
+   */
+  public openPendingPdfWindow(message: string = 'Génération du PDF en cours, veuillez patienter…'): Window | null {
+    const pendingWindow = window.open('', '_blank');
+    if (!pendingWindow) {
+      return null;
+    }
+    try {
+      pendingWindow.document.title = 'PDF en cours de génération';
+      pendingWindow.document.body.style.fontFamily = 'Arial, sans-serif';
+      pendingWindow.document.body.style.padding = '2rem';
+      pendingWindow.document.body.textContent = message;
+    } catch {
+      // l'onglet reste vide, ce n'est pas bloquant
+    }
+    return pendingWindow;
+  }
+
+  /**
+   * Ferme un onglet d'attente ouvert par openPendingPdfWindow (erreur ou absence de PDF).
+   */
+  public closePendingPdfWindow(pendingWindow: Window | null | undefined): void {
+    if (pendingWindow && !pendingWindow.closed) {
+      pendingWindow.close();
+    }
+  }
+
+  /**
    * Télécharge un PDF depuis une chaîne base64 et l'ouvre dans un nouvel onglet
    * (sans déclencher le dialogue d'impression)
    * @param pdfBase64 Le PDF encodé en base64
    * @param filename Le nom du fichier pour le téléchargement
+   * @param targetWindow Onglet ouvert au préalable (openPendingPdfWindow) dans lequel afficher le PDF.
+   *                     Indispensable lorsque le PDF arrive de manière asynchrone.
+   * @returns true si le PDF a pu être affiché dans un onglet, false sinon (il est tout de même téléchargé)
    */
-  public downloadPdfFromBase64(pdfBase64: string, filename: string = 'document.pdf'): void {
+  public downloadPdfFromBase64(pdfBase64: string, filename: string = 'document.pdf', targetWindow?: Window | null): boolean {
     if (!pdfBase64) {
       console.error('Aucun PDF base64 fourni');
-      return;
+      this.closePendingPdfWindow(targetWindow);
+      return false;
     }
 
     try {
-      const cleanBase64 = pdfBase64.replace(/\s/g, '');
-
-      const binaryString = atob(cleanBase64);
-      const bytes = new Uint8Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-      }
-
-      const blob = new Blob([bytes.buffer], { type: 'application/pdf' });
+      const blob = this.base64ToPdfBlob(pdfBase64);
 
       FileSaver.saveAs(blob, filename);
 
       const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
+      if (targetWindow && !targetWindow.closed) {
+        targetWindow.location.href = blobUrl;
+        return true;
+      }
+      return !!window.open(blobUrl, '_blank');
     } catch (error) {
       console.error('Erreur lors du traitement du PDF base64:', error);
+      this.closePendingPdfWindow(targetWindow);
+      return false;
     }
+  }
+
+  /**
+   * Décode le base64 par blocs pour limiter la mémoire consommée sur les gros fichiers.
+   */
+  private base64ToPdfBlob(pdfBase64: string): Blob {
+    const cleanBase64 = pdfBase64.replace(/\s/g, '');
+    // multiple de 4 pour que chaque bloc soit décodable indépendamment
+    const chunkSize = 4 * 1024 * 1024;
+    const parts: Uint8Array[] = [];
+    for (let offset = 0; offset < cleanBase64.length; offset += chunkSize) {
+      const binaryString = atob(cleanBase64.slice(offset, offset + chunkSize));
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      parts.push(bytes);
+    }
+    return new Blob(parts, { type: 'application/pdf' });
   }
 }
